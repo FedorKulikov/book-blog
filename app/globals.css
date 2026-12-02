@@ -310,9 +310,9 @@ nextjs-portal {
 
 /* ==========================================
    Зимнее оформление — слой поверх светлой И тёмной темы
-   Класс .winter ставится на <html> в сезон (декабрь–январь).
-   Он не заменяет тему, а дополняет её: палитра берётся из
-   варианта ниже, поэтому зима выглядит уместно в обеих темах.
+   Класс .winter ставится на <html> в сезон (декабрь–январь)
+   и сосуществует с .dark. Палитра берётся из варианта ниже,
+   поэтому зима выглядит уместно в обеих темах.
    ========================================== */
 
 /* Светлая тема + зима: ледяной фон, холодные акценты */
@@ -320,7 +320,10 @@ nextjs-portal {
   --color-cream:         #e8f1f7;
   --color-cream-warm:    #f5fafd;
   --color-card-hover:    #deeaf3;
-  --color-brown:         #3f5361;
+  /* brown темнее обычного: вторичный текст идёт с прозрачностью
+     (/60…/75), и на ледяном фоне иначе не дотягивает до AA —
+     при /75 было 3,88:1, стало ~4,9:1 */
+  --color-brown:         #2e3f4a;
   --color-brown-dark:    #17242f;
   --color-emerald-dark:  #17384b;
   --color-emerald-mid:   #2b7893;
@@ -330,8 +333,8 @@ nextjs-portal {
   --color-wine-dark:     #571a27;
   --color-plum:          #3a4f63;
 
-  --winter-snow:         rgba(78, 128, 163, 0.38);
-  --winter-glow:         rgba(120, 180, 210, 0.20);
+  --winter-snow:         rgba(66, 116, 158, 0.55);
+  --winter-glow:         rgba(120, 180, 210, 0.22);
   --winter-frost:        rgba(90, 140, 175, 0.28);
 }
 
@@ -355,33 +358,59 @@ nextjs-portal {
   --winter-frost:        rgba(168, 216, 236, 0.24);
 }
 
-/* Снег рисуем фоном body, а не оверлеем: слои не перекрываются,
-   контент остаётся поверх, наложение ничего не ломает.
-   Цвет снега приходит из переменной — светлый в тёмной теме,
-   приглушённый синий в светлой. */
+/* Неподвижный ледяной блик на фоне страницы */
 .winter body {
-  background-image:
-    radial-gradient(1100px 520px at 50% -8%, var(--winter-glow), transparent 72%),
-    radial-gradient(2px 2px at 20% 30%, var(--winter-snow), transparent 55%),
-    radial-gradient(1.5px 1.5px at 68% 12%, var(--winter-snow), transparent 55%),
-    radial-gradient(2px 2px at 42% 74%, var(--winter-snow), transparent 55%),
-    radial-gradient(1.5px 1.5px at 88% 58%, var(--winter-snow), transparent 55%),
-    radial-gradient(1.5px 1.5px at 8% 84%, var(--winter-snow), transparent 55%);
-  background-repeat: no-repeat, repeat, repeat, repeat, repeat, repeat;
-  background-size: 100% 100%, 520px 520px, 400px 400px, 640px 640px, 300px 300px, 460px 460px;
+  background-image: radial-gradient(1100px 520px at 50% -8%, var(--winter-glow), transparent 72%);
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
   background-attachment: fixed;
-  animation: winter-snow 26s linear infinite;
 }
 
-@keyframes winter-snow {
-  from { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0; }
-  to   { background-position: 0 0, 0 520px, 0 400px, 0 640px, 0 300px, 0 460px; }
+/* Снег — отдельный фиксированный слой (см. SnowLayer.tsx).
+   Двигаем transform: кадр композитится без перерисовки, в отличие
+   от анимации background-position, которая перерисовывала весь фон.
+   pointer-events: none — слой не перехватывает нажатия. */
+.snow {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  display: none;
+}
+.winter .snow {
+  display: block;
 }
 
-/* Уважаем системную настройку «меньше движения» */
+.snow__layer {
+  position: absolute;
+  top: -100%;
+  left: 0;
+  width: 100%;
+  height: 200%;
+  background-repeat: repeat;
+  will-change: transform;
+  animation-name: snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes snow-fall {
+  from { transform: translate3d(0, -50%, 0); }
+  to   { transform: translate3d(0, 0, 0); }
+}
+
+/* Системная настройка «меньше движения» */
 @media (prefers-reduced-motion: reduce) {
-  .winter body {
+  .snow__layer {
     animation: none;
+  }
+}
+
+/* На узких экранах третий слой даёт пару точек и только грузит отрисовку */
+@media (max-width: 640px) {
+  .snow__layer--third {
+    display: none;
   }
 }
 
@@ -391,16 +420,16 @@ nextjs-portal {
   border-color: var(--winter-frost);
 }
 
-/* Hero: фотография холоднее и чуть приглушена, поверх — ледяная вуаль */
+/* Hero: фотография холоднее, затемнение мягче и ближе к тексту */
 .winter .hero-image {
-  filter: saturate(0.72) brightness(0.88) contrast(1.06);
+  filter: saturate(0.72) brightness(0.9) contrast(1.06);
 }
 
 .winter .hero-veil {
   background-image: linear-gradient(
     to top,
-    rgba(8, 24, 38, 0.96),
-    rgba(20, 52, 74, 0.58) 55%,
-    rgba(127, 212, 232, 0.16)
+    rgba(8, 24, 38, 0.88),
+    rgba(20, 52, 74, 0.42) 45%,
+    rgba(127, 212, 232, 0.12)
   );
 }

@@ -27,6 +27,7 @@ import {
 } from './icons'
 import UnreadMessagesBadge from './UnreadMessagesBadge'
 import ThemeToggle from './ThemeToggle'
+import WinterToggle from './WinterToggle'
 import NotificationBell from './NotificationBell'
 
 type Profile = {
