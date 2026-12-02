@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import StorageImage from './StorageImage'
 import { PineSprig, SnowStar } from './WinterDecor'
 
 export type ShelfBook = {
@@ -47,13 +48,19 @@ export default function WinterShelf({ books }: { books: ShelfBook[] }) {
           <li key={book.id}>
             <Link href={`/book/${book.id}`} className="group block">
               <div className="overflow-hidden rounded-lg border border-emerald-dark/8 bg-cream-warm/30">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
+                <StorageImage
                   src={book.cover_url ?? ''}
-                  alt=""
+                  alt={'Обложка книги: ' + (book.title ?? 'без названия')}
                   loading="lazy"
                   decoding="async"
                   className="h-36 w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] sm:h-40"
+                  fallback={
+                    <div className="flex h-36 w-full items-center justify-center bg-emerald-mid/10 sm:h-40">
+                      <span className="font-playfair text-3xl font-semibold text-emerald-mid/65">
+                        {(book.title ?? '?').trim().charAt(0).toUpperCase()}
+                      </span>
+                    </div>
+                  }
                 />
               </div>
               <p className="mt-2 line-clamp-2 text-sm font-medium leading-snug text-emerald-dark">
