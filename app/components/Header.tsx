@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 // Псевдоним AuthUser: имя User уже занято иконкой из ./icons
@@ -31,6 +31,24 @@ import WinterToggle from './WinterToggle'
 import { LogoStar } from './WinterDecor'
 import NotificationBell from './NotificationBell'
 
+// Зимнее оформление живёт в классе на <html>, а не в React-состоянии:
+// так его видят и серверный скрипт, и обе кнопки одновременно.
+const WINTER_EVENT = 'winter-toggle'
+
+function subscribeWinter(onChange: () => void) {
+  window.addEventListener(WINTER_EVENT, onChange)
+  return () => window.removeEventListener(WINTER_EVENT, onChange)
+}
+
+function winterSnapshot() {
+  return document.documentElement.classList.contains('winter')
+}
+
+// До гидратации значение неизвестно — считаем выключенным.
+function winterServerSnapshot() {
+  return false
+}
+
 type Profile = {
   username: string | null
   role: string | null
@@ -40,17 +58,14 @@ export default function Sidebar() {
   const [user, setUser] = useState<AuthUser | null>(null)
 
   // Зимнее оформление: состояние общее для обеих кнопок (шапка и сайдбар),
-  // иначе они расходятся. Начальное значение читаем с <html>, куда класс
-  // мог поставить инлайн-скрипт в layout.tsx до гидратации.
-  const [winterOn, setWinterOn] = useState(false)
-
-  useEffect(() => {
-    setWinterOn(document.documentElement.classList.contains('winter'))
-  }, [])
+  // иначе они расходятся. Источник правды — класс на <html>: его ставит
+  // инлайн-скрипт в layout.tsx до гидратации, поэтому useSyncExternalStore
+  // читает DOM, а не дублирует его в useState (setState в эффекте запрещён
+  // правилом проекта).
+  const winterOn = useSyncExternalStore(subscribeWinter, winterSnapshot, winterServerSnapshot)
 
   function toggleWinter() {
     const next = !winterOn
-    setWinterOn(next)
 
     const el = document.documentElement
     el.classList.toggle('winter', next)
@@ -73,6 +88,9 @@ export default function Sidebar() {
     } catch {
       // приватный режим браузера — выбор просто не сохранится
     }
+
+    // Обе кнопки перерисуются от одного события, а не от двух состояний.
+    window.dispatchEvent(new Event(WINTER_EVENT))
   }
   const [profile, setProfile] = useState<Profile | null>(null)
   const pathname = usePathname()
