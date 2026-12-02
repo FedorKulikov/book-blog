@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, .winter, .winter *));
 
 @theme {
   --color-emerald-dark:  #0E2931;
@@ -251,17 +251,45 @@ h1, h2, h3 {
   --color-card-hover:    #262626;
 }
 
+/* ==========================================
+   Зимняя тема (класс .winter на <html>)
+   Отдельный режим: холодная синяя палитра,
+   иней на границах, снег на фоне страницы.
+   Контрастные правила тёмной темы ниже
+   идут парами .dark/.winter.
+   ========================================== */
+
+.winter {
+  --color-cream:         #0b1622;
+  --color-cream-warm:    #132433;
+  --color-card-hover:    #1a2f42;
+  --color-brown:         #a9c1d2;
+  --color-brown-dark:    #e8f1f7;
+
+  /* Тёмные поверхности: сайдбар, шапки, hero, правая колонка */
+  --color-emerald-dark:  #081826;
+  --color-emerald-mid:   #4fa8c7;
+  --color-emerald-light: #7fd4e8;
+  --color-emerald-deep:  #0a2a36;
+
+  --color-wine:          #8e2f45;
+  --color-wine-dark:     #5e1d2e;
+  --color-plum:          #2a3f55;
+}
+
 /* --- Правила ниже вне @layer, поэтому всегда побеждают утилиты --- */
 
 /* text-emerald-dark — всегда тёмный текст на светлом фоне (заголовки,
    навигация, карточки); на кремовых фонах тёмной темы он стал бы
    невидимым. Светлый тёмно-бирюзовый вместо него. */
-.dark .text-emerald-dark {
+.dark .text-emerald-dark,
+.winter .text-emerald-dark {
   color: #7fc8c4;
 }
 
 /* Иконки/акценты text-emerald-mid (заголовки списков, пункты меню панелей) */
-.dark .text-emerald-mid {
+.dark .text-emerald-mid,
+.winter .text-emerald-mid {
   color: #3a908f;
 }
 
@@ -269,34 +297,41 @@ h1, h2, h3 {
    как СВЕТЛЫЙ текст на тёмных поверхностях: сайдбар, шапки, Hero по фото,
    правая колонка. В тёмной теме --color-cream становится тёмным —
    возвращаем светлое значение для текстовой стороны. */
-.dark [class*="text-cream"] {
+.dark [class*="text-cream"],
+.winter [class*="text-cream"] {
   color: #e2e2e0;
 }
 
 /* Рамки border-emerald-dark/* на тёмном фоне иначе сольются с ним */
-.dark [class*="border-emerald-dark"] {
+.dark [class*="border-emerald-dark"],
+.winter [class*="border-emerald-dark"] {
   border-color: rgba(232, 228, 223, 0.18);
 }
 
 /* Волосяные линии border-cream/10,15 на тёмных панелях */
-.dark [class*="border-cream/"] {
+.dark [class*="border-cream/"],
+.winter [class*="border-cream/"] {
   border-color: rgba(226, 226, 224, 0.18);
 }
 
 /* text-wine на #151515 слишком тёмный — поднимаем контраст */
-.dark .text-wine {
+.dark .text-wine,
+.winter .text-wine {
   color: #c9707f;
 }
 
 /* Ссылки внутри тела поста (--color-wine тоже инвертируется) */
-.dark .post-content a {
+.dark .post-content a,
+.winter .post-content a {
   color: #c9707f;
 }
 
 /* Заголовки h2/h3 в теле поста берут var(--color-emerald-dark) напрямую
    (см. блок типографики выше) — в тёмной теме они должны стать светлыми */
 .dark .post-content h2,
-.dark .post-content h3 {
+.winter .post-content h2,
+.dark .post-content h3,
+.winter .post-content h3 {
   color: #e8e4df;
 }
 
@@ -306,4 +341,52 @@ h1, h2, h3 {
 nextjs-portal {
   left: auto !important;
   right: 20px !important;
+}
+/* ==========================================
+   Зимние детали: снег и иней
+   ========================================== */
+
+/* Снег рисуем фоном body, а не оверлеем: слои не перекрываются,
+   контент остаётся поверх, наложение ничего не ломает. */
+.winter body {
+  background-image:
+    radial-gradient(1100px 520px at 50% -8%, rgba(127, 212, 232, 0.10), transparent 72%),
+    radial-gradient(2px 2px at 20% 30%, rgba(255, 255, 255, 0.85), transparent 55%),
+    radial-gradient(1.5px 1.5px at 68% 12%, rgba(255, 255, 255, 0.6), transparent 55%),
+    radial-gradient(2px 2px at 42% 74%, rgba(255, 255, 255, 0.7), transparent 55%),
+    radial-gradient(1.5px 1.5px at 88% 58%, rgba(255, 255, 255, 0.5), transparent 55%),
+    radial-gradient(1.5px 1.5px at 8% 84%, rgba(255, 255, 255, 0.55), transparent 55%);
+  background-repeat: no-repeat, repeat, repeat, repeat, repeat, repeat;
+  background-size: 100% 100%, 520px 520px, 400px 400px, 640px 640px, 300px 300px, 460px 460px;
+  background-attachment: fixed;
+  animation: winter-snow 26s linear infinite;
+}
+
+@keyframes winter-snow {
+  from { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0; }
+  to   { background-position: 0 0, 0 520px, 0 400px, 0 640px, 0 300px, 0 460px; }
+}
+
+/* Уважаем настройку «меньше движения» */
+@media (prefers-reduced-motion: reduce) {
+  .winter body {
+    animation: none;
+  }
+}
+
+/* Иней вместо тёплой пыли на границах */
+.winter [class*="border-emerald-dark"],
+.winter [class*="border-cream/"] {
+  border-color: rgba(168, 216, 236, 0.22);
+}
+
+/* Акценты — холодные вместо тёплых */
+.winter .text-wine,
+.winter .post-content a {
+  color: #e08fa0;
+}
+
+.winter .post-content h2,
+.winter .post-content h3 {
+  color: #dceaf3;
 }
