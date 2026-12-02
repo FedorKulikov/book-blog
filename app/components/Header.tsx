@@ -27,6 +27,7 @@ import {
 } from './icons'
 import UnreadMessagesBadge from './UnreadMessagesBadge'
 import ThemeToggle from './ThemeToggle'
+import WinterToggle from './WinterToggle'
 import NotificationBell from './NotificationBell'
 
 type Profile = {
@@ -157,6 +158,7 @@ export default function Sidebar() {
           </Link>
           <NotificationBell />
           <ThemeToggle />
+          <WinterToggle />
         </div>
       </header>
 
@@ -312,6 +314,7 @@ export default function Sidebar() {
               иначе солнце визуально съезжало бы вправо на ~11px. */}
           <div className="-ml-2.5 mt-2 flex w-full items-center justify-start">
             <ThemeToggle className="text-cream/50 hover:text-cream" />
+            <WinterToggle className="text-cream/50 hover:text-cream" />
           </div>
         </div>
       </aside>

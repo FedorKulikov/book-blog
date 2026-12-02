@@ -5,6 +5,7 @@ import { SITE_URL } from '@/lib/site'
 import Sidebar from './components/Header'
 import MobileNav from './components/MobileNav'
 import YandexMetrika from './components/YandexMetrika'
+import SnowLayer from './components/SnowLayer'
 import './globals.css'
 
 const playfair = Playfair_Display({
@@ -92,9 +93,12 @@ export default function RootLayout({
             __html: `
               try {
                 // Зимнее оформление — сезонный слой поверх любой темы:
-                // декабрь и январь. Тему оно не меняет, только дополняет.
+                // декабрь и январь. Тему не меняет, только дополняет.
+                // Ключ 'winter' даёт человеку выключить сезон, не трогая
+                // выбор светлой или тёмной темы.
+                var w = localStorage.getItem('winter');
                 var m = new Date().getMonth();
-                if (m === 11 || m === 0) {
+                if (w === 'on' || (w !== 'off' && (m === 11 || m === 0))) {
                   document.documentElement.classList.add('winter');
                 }
                 var t = localStorage.getItem('theme');
@@ -143,6 +147,7 @@ export default function RootLayout({
           <MobileNav />
         </div>
         {/* Яндекс.Метрика: скрипт грузится после интерактива, ID из NEXT_PUBLIC_YANDEX_METRIKA_ID */}
+        <SnowLayer />
         <YandexMetrika />
       </body>
     </html>

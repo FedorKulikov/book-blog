@@ -1,4 +1,4 @@
-﻿export {
+export {
   BookOpen,
   BookMarked,
   Feather,
@@ -56,6 +56,7 @@
   PanelRightClose,
   Sun,
   Moon,
+  Snowflake,
   Share2,
   Check,
   Bookmark,
