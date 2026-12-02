@@ -38,6 +38,42 @@ type Profile = {
 
 export default function Sidebar() {
   const [user, setUser] = useState<AuthUser | null>(null)
+
+  // Зимнее оформление: состояние общее для обеих кнопок (шапка и сайдбар),
+  // иначе они расходятся. Начальное значение читаем с <html>, куда класс
+  // мог поставить инлайн-скрипт в layout.tsx до гидратации.
+  const [winterOn, setWinterOn] = useState(false)
+
+  useEffect(() => {
+    setWinterOn(document.documentElement.classList.contains('winter'))
+  }, [])
+
+  function toggleWinter() {
+    const next = !winterOn
+    setWinterOn(next)
+
+    const el = document.documentElement
+    el.classList.toggle('winter', next)
+
+    // Новогодний слой зависит только от календаря и существует лишь
+    // вместе с зимним: при включении пересчитываем период, при
+    // выключении убираем оба класса.
+    if (next) {
+      const now = new Date()
+      const month = now.getMonth()
+      const day = now.getDate()
+      const isNewYear = (month === 11 && day >= 15) || (month === 0 && day <= 7)
+      el.classList.toggle('newyear', isNewYear)
+    } else {
+      el.classList.remove('newyear')
+    }
+
+    try {
+      localStorage.setItem('winter', next ? 'on' : 'off')
+    } catch {
+      // приватный режим браузера — выбор просто не сохранится
+    }
+  }
   const [profile, setProfile] = useState<Profile | null>(null)
   const pathname = usePathname()
   // The menu is open only for the route on which it was opened. A route
@@ -162,7 +198,7 @@ export default function Sidebar() {
           </Link>
           <NotificationBell />
           <ThemeToggle />
-          <WinterToggle />
+          <WinterToggle on={winterOn} onToggle={toggleWinter} />
         </div>
       </header>
 
@@ -321,7 +357,7 @@ export default function Sidebar() {
               иначе солнце визуально съезжало бы вправо на ~11px. */}
           <div className="-ml-2.5 mt-2 flex w-full items-center justify-start">
             <ThemeToggle className="text-cream/50 hover:text-cream" />
-            <WinterToggle className="text-cream/50 hover:text-cream" />
+            <WinterToggle on={winterOn} onToggle={toggleWinter} className="text-cream/50 hover:text-cream" />
           </div>
         </div>
       </aside>

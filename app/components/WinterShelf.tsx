@@ -36,7 +36,7 @@ export default function WinterShelf({ books }: { books: ShelfBook[] }) {
           >
             Книги для долгих зимних вечеров
           </h2>
-          <p className="mt-1 text-sm leading-relaxed text-brown/70">
+          <p className="mt-1 text-sm leading-relaxed text-brown">
             Подберите историю для уютного вечера, откройте знакомую книгу заново
             или найдите что-нибудь новое для чтения.
           </p>
@@ -66,7 +66,7 @@ export default function WinterShelf({ books }: { books: ShelfBook[] }) {
               <p className="mt-2 line-clamp-2 text-sm font-medium leading-snug text-emerald-dark">
                 {book.title ?? 'Без названия'}
               </p>
-              <p className="mt-0.5 line-clamp-1 text-xs text-brown/60">
+              <p className="mt-0.5 line-clamp-1 text-xs text-brown">
                 {book.author ?? ''}
               </p>
             </Link>
