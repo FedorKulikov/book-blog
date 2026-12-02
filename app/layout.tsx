@@ -92,14 +92,22 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{
             __html: `
               try {
-                // Зимнее оформление — сезонный слой поверх любой темы:
-                // декабрь и январь. Тему не меняет, только дополняет.
-                // Ключ 'winter' даёт человеку выключить сезон, не трогая
-                // выбор светлой или тёмной темы.
+                // Зимнее оформление — сезонный слой поверх любой темы.
+                // Ключ 'winter': 'on' — включить принудительно,
+                // 'off' — выключить, не задан — по календарю (декабрь, январь).
+                // Новогодние украшения — отдельный класс 'newyear':
+                // 15 декабря – 7 января, только поверх зимнего слоя.
                 var w = localStorage.getItem('winter');
-                var m = new Date().getMonth();
-                if (w === 'on' || (w !== 'off' && (m === 11 || m === 0))) {
+                var now = new Date();
+                var m = now.getMonth();
+                var d = now.getDate();
+                var seasonal = m === 11 || m === 0;
+                if (w === 'on' || (w !== 'off' && seasonal)) {
                   document.documentElement.classList.add('winter');
+                  var newYear = (m === 11 && d >= 15) || (m === 0 && d <= 7);
+                  if (newYear) {
+                    document.documentElement.classList.add('newyear');
+                  }
                 }
                 var t = localStorage.getItem('theme');
                 if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {

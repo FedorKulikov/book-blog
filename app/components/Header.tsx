@@ -28,6 +28,7 @@ import {
 import UnreadMessagesBadge from './UnreadMessagesBadge'
 import ThemeToggle from './ThemeToggle'
 import WinterToggle from './WinterToggle'
+import { LogoStar } from './WinterDecor'
 import NotificationBell from './NotificationBell'
 
 type Profile = {
@@ -135,7 +136,10 @@ export default function Sidebar() {
           href="/"
           className="font-playfair font-bold flex items-center gap-2"
         >
-          <Library size={20} strokeWidth={1.8} />
+          <span className="relative inline-flex">
+            <Library size={20} strokeWidth={1.8} />
+            <LogoStar />
+          </span>
           <span>Хлеба и букв</span>
         </Link>
         <div className="flex items-center justify-end gap-3 shrink-0">
@@ -187,7 +191,10 @@ export default function Sidebar() {
         <div className="pl-6 pr-14 py-6 border-b border-cream/10">
           <Link href="/">
             <div className="text-xl font-playfair font-bold flex items-center gap-2">
-              <Library size={22} strokeWidth={1.6} />
+              <span className="relative inline-flex">
+                <Library size={22} strokeWidth={1.6} />
+                <LogoStar />
+              </span>
               <span>Хлеба и букв</span>
             </div>
             <div className="text-[11px] tracking-[0.2em] uppercase text-cream/45 mt-2">

@@ -20,7 +20,22 @@ export default function WinterToggle({
   function toggle() {
     const next = !on
     setOn(next)
-    document.documentElement.classList.toggle('winter', next)
+    const el = document.documentElement
+    el.classList.toggle('winter', next)
+
+    // Новогодние украшения зависят только от календаря, но существуют
+    // лишь вместе с зимним слоем: при включении пересчитываем период,
+    // при выключении убираем оба класса.
+    if (next) {
+      const now = new Date()
+      const month = now.getMonth()
+      const day = now.getDate()
+      const isNewYear = (month === 11 && day >= 15) || (month === 0 && day <= 7)
+      el.classList.toggle('newyear', isNewYear)
+    } else {
+      el.classList.remove('newyear')
+    }
+
     try {
       localStorage.setItem('winter', next ? 'on' : 'off')
     } catch {

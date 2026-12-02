@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import type { User } from '@supabase/supabase-js'
 import Hero from './components/Hero'
+import WinterShelf from './components/WinterShelf'
 import PostCard, { type PostCardData } from './components/PostCard'
 import TopAuthors from './components/TopAuthors'
 import PopularPosts from './components/PopularPosts'
@@ -86,6 +87,7 @@ export default function HomeClient({ initialPosts }: { initialPosts: PostCardDat
         title="Хлеба и букв"
         subtitle="Книги. Люди. Идеи. Творчество."
         image="/hero-home.jpg"
+        garland
       />
 
       <div className="mb-8 flex flex-col gap-3 sm:flex-row">
@@ -170,6 +172,8 @@ export default function HomeClient({ initialPosts }: { initialPosts: PostCardDat
           </p>
         </Link>
       </div>
+
+      <WinterShelf />
 
       <section
         aria-labelledby="community-intro-heading"
