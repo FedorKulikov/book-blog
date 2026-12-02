@@ -375,7 +375,7 @@ export default function Sidebar() {
               иначе солнце визуально съезжало бы вправо на ~11px. */}
           <div className="-ml-2.5 mt-2 flex w-full items-center justify-start">
             <ThemeToggle className="text-cream/50 hover:text-cream" />
-            <WinterToggle on={winterOn} onToggle={toggleWinter} className="text-cream/50 hover:text-cream" />
+            <WinterToggle on={winterOn} onToggle={toggleWinter} />
           </div>
         </div>
       </aside>
