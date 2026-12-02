@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { SITE_URL } from '@/lib/site'
 import JsonLd from './components/JsonLd'
 import HomeClient from './HomeClient'
+import type { ShelfBook } from './components/WinterShelf'
 
 export const metadata: Metadata = {
   title: {
@@ -80,7 +81,7 @@ export default async function HomePage() {
           },
         }}
       />
-      <HomeClient initialPosts={data || []} />
+      <HomeClient initialPosts={data || []} shelfBooks={(shelfData ?? []) as ShelfBook[]} />
     </>
   )
 }

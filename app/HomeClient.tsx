@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import type { User } from '@supabase/supabase-js'
 import Hero from './components/Hero'
-import WinterShelf from './components/WinterShelf'
+import WinterShelf, { type ShelfBook } from './components/WinterShelf'
 import PostCard, { type PostCardData } from './components/PostCard'
 import TopAuthors from './components/TopAuthors'
 import PopularPosts from './components/PopularPosts'
@@ -39,7 +39,13 @@ const FEED_HEADINGS: Record<FeedFilter, string> = {
   discussion: 'Новые обсуждения',
 }
 
-export default function HomeClient({ initialPosts }: { initialPosts: PostCardData[] }) {
+export default function HomeClient({
+  initialPosts,
+  shelfBooks,
+}: {
+  initialPosts: PostCardData[]
+  shelfBooks: ShelfBook[]
+}) {
   const [posts, setPosts] = useState<PostCardData[]>(initialPosts)
   const [loading, setLoading] = useState(false)
   const [user, setUser] = useState<User | null | undefined>(undefined)
@@ -173,7 +179,7 @@ export default function HomeClient({ initialPosts }: { initialPosts: PostCardDat
         </Link>
       </div>
 
-      <WinterShelf />
+      <WinterShelf books={shelfBooks} />
 
       <section
         aria-labelledby="community-intro-heading"

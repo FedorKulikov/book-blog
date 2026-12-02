@@ -1,11 +1,7 @@
-'use client'
-
-import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
 import { PineSprig, SnowStar } from './WinterDecor'
 
-type ShelfBook = {
+export type ShelfBook = {
   id: string
   title: string | null
   author: string | null
@@ -13,36 +9,14 @@ type ShelfBook = {
 }
 
 // Сезонная витрина: четыре реальные книги из каталога.
-// Один запрос через существующий RPC get_books_page — тот же,
-// что использует страница /books. Никаких новых таблиц и запросов
-// на каждую карточку.
-export default function WinterShelf() {
-  const [books, setBooks] = useState<ShelfBook[]>([])
-
-  useEffect(() => {
-    let alive = true
-
-    async function load() {
-      const { data } = await supabase.rpc('get_books_page', {
-        p_cursor_created_at: null,
-        p_cursor_id: null,
-        p_page_size: 8,
-      })
-
-      if (!alive) return
-      const rows = (data ?? []) as ShelfBook[]
-      // Книги без обложки в витрину не берём: она держится на корешках.
-      setBooks(rows.filter((book) => Boolean(book.cover_url)).slice(0, 4))
-    }
-
-    load()
-    return () => {
-      alive = false
-    }
-  }, [])
+// Данные приходят с сервера одним запросом через существующий RPC
+// get_books_page — того же, что использует страница /books.
+// Здесь никаких запросов: только показ.
+export default function WinterShelf({ books }: { books: ShelfBook[] }) {
+  const visible = books.filter((book) => Boolean(book.cover_url)).slice(0, 4)
 
   // Нет книг с обложками — нет и блока: пустая декорация не нужна.
-  if (books.length === 0) return null
+  if (visible.length === 0) return null
 
   return (
     <section
@@ -51,6 +25,7 @@ export default function WinterShelf() {
     >
       <SnowStar className="winter-decor pointer-events-none absolute right-4 top-4 h-5 w-5 text-emerald-light/40" />
       <SnowStar className="winter-decor pointer-events-none absolute bottom-3 right-10 h-3 w-3 text-emerald-light/30" />
+
       <div className="flex items-start gap-3">
         <PineSprig className="hidden h-9 w-9 shrink-0 text-emerald-mid sm:block" />
         <div>
@@ -68,7 +43,7 @@ export default function WinterShelf() {
       </div>
 
       <ul className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {books.map((book) => (
+        {visible.map((book) => (
           <li key={book.id}>
             <Link href={`/book/${book.id}`} className="group block">
               <div className="overflow-hidden rounded-lg border border-emerald-dark/8 bg-cream-warm/30">
