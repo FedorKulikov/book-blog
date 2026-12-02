@@ -433,3 +433,124 @@ nextjs-portal {
     rgba(127, 212, 232, 0.12)
   );
 }
+
+/* ==========================================
+   Новогодний слой (класс .newyear на <html>)
+   Включается 15 декабря – 7 января и существует только
+   поверх зимнего слоя. Разметка праздничных элементов есть
+   всегда, видимость решает CSS — без рассинхрона при гидратации.
+   ========================================== */
+
+.garland-overlay,
+.logo-star,
+.winter-decor,
+.winter-shelf {
+  display: none;
+}
+
+.newyear .garland-overlay {
+  display: block;
+}
+
+.newyear .logo-star {
+  display: inline-block;
+}
+
+.newyear .winter-decor {
+  display: block;
+}
+
+.winter .winter-shelf {
+  display: block;
+}
+
+/* Гирлянда: нить по дуге и огоньки с мягким свечением */
+.garland-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.garland-wire {
+  fill: none;
+  stroke: #2f5240;
+  stroke-width: 1.3;
+  opacity: 0.7;
+}
+
+/* Еловая ветка в углу Hero */
+.garland-sprig {
+  position: absolute;
+  top: 4px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  color: #4d7a63;
+  opacity: 0.5;
+  transform: rotate(18deg);
+  pointer-events: none;
+}
+
+.garland-bulb {
+  animation: garland-glow 5.2s ease-in-out infinite;
+}
+
+@keyframes garland-glow {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .garland-bulb {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+/* На узком экране половину огоньков убираем и гирлянду уменьшаем */
+@media (max-width: 640px) {
+  .garland-overlay {
+    height: 34px;
+  }
+  .garland-bulb--compact {
+    display: none;
+  }
+  .garland-sprig {
+    display: none;
+  }
+}
+
+/* Звёздочка у логотипа: абсолютная позиция — ничего не сдвигается */
+.logo-star {
+  position: absolute;
+  top: -7px;
+  right: -9px;
+  font-size: 10px;
+  line-height: 1;
+  color: #e8c37a;
+  pointer-events: none;
+  text-shadow: 0 0 6px rgba(232, 195, 122, 0.55);
+}
+
+/* Витрина зимних книг: холодная рамка и едва заметное свечение */
+.winter-shelf {
+  border-color: var(--winter-frost);
+  background-image: linear-gradient(180deg, rgba(127, 212, 232, 0.06), transparent 55%);
+}
+
+.winter-shelf:hover {
+  box-shadow: 0 10px 30px -22px rgba(127, 212, 232, 0.6);
+}
+
+/* Усиленный иней: свечение карточек при наведении и край сайдбара */
+.winter a[class*="rounded-2xl"]:hover {
+  box-shadow: 0 0 0 1px var(--winter-frost), 0 12px 28px -22px rgba(127, 212, 232, 0.75);
+}
+
+.winter .sidebar {
+  box-shadow: inset -1px 0 0 var(--winter-frost);
+}

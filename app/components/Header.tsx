@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 // Псевдоним AuthUser: имя User уже занято иконкой из ./icons
@@ -28,7 +28,26 @@ import {
 import UnreadMessagesBadge from './UnreadMessagesBadge'
 import ThemeToggle from './ThemeToggle'
 import WinterToggle from './WinterToggle'
+import { LogoStar } from './WinterDecor'
 import NotificationBell from './NotificationBell'
+
+// Зимнее оформление живёт в классе на <html>, а не в React-состоянии:
+// так его видят и серверный скрипт, и обе кнопки одновременно.
+const WINTER_EVENT = 'winter-toggle'
+
+function subscribeWinter(onChange: () => void) {
+  window.addEventListener(WINTER_EVENT, onChange)
+  return () => window.removeEventListener(WINTER_EVENT, onChange)
+}
+
+function winterSnapshot() {
+  return document.documentElement.classList.contains('winter')
+}
+
+// До гидратации значение неизвестно — считаем выключенным.
+function winterServerSnapshot() {
+  return false
+}
 
 type Profile = {
   username: string | null
@@ -37,6 +56,42 @@ type Profile = {
 
 export default function Sidebar() {
   const [user, setUser] = useState<AuthUser | null>(null)
+
+  // Зимнее оформление: состояние общее для обеих кнопок (шапка и сайдбар),
+  // иначе они расходятся. Источник правды — класс на <html>: его ставит
+  // инлайн-скрипт в layout.tsx до гидратации, поэтому useSyncExternalStore
+  // читает DOM, а не дублирует его в useState (setState в эффекте запрещён
+  // правилом проекта).
+  const winterOn = useSyncExternalStore(subscribeWinter, winterSnapshot, winterServerSnapshot)
+
+  function toggleWinter() {
+    const next = !winterOn
+
+    const el = document.documentElement
+    el.classList.toggle('winter', next)
+
+    // Новогодний слой зависит только от календаря и существует лишь
+    // вместе с зимним: при включении пересчитываем период, при
+    // выключении убираем оба класса.
+    if (next) {
+      const now = new Date()
+      const month = now.getMonth()
+      const day = now.getDate()
+      const isNewYear = (month === 11 && day >= 15) || (month === 0 && day <= 7)
+      el.classList.toggle('newyear', isNewYear)
+    } else {
+      el.classList.remove('newyear')
+    }
+
+    try {
+      localStorage.setItem('winter', next ? 'on' : 'off')
+    } catch {
+      // приватный режим браузера — выбор просто не сохранится
+    }
+
+    // Обе кнопки перерисуются от одного события, а не от двух состояний.
+    window.dispatchEvent(new Event(WINTER_EVENT))
+  }
   const [profile, setProfile] = useState<Profile | null>(null)
   const pathname = usePathname()
   // The menu is open only for the route on which it was opened. A route
@@ -135,7 +190,10 @@ export default function Sidebar() {
           href="/"
           className="font-playfair font-bold flex items-center gap-2"
         >
-          <Library size={20} strokeWidth={1.8} />
+          <span className="relative inline-flex">
+            <Library size={20} strokeWidth={1.8} />
+            <LogoStar />
+          </span>
           <span>Хлеба и букв</span>
         </Link>
         <div className="flex items-center justify-end gap-3 shrink-0">
@@ -158,7 +216,7 @@ export default function Sidebar() {
           </Link>
           <NotificationBell />
           <ThemeToggle />
-          <WinterToggle />
+          <WinterToggle on={winterOn} onToggle={toggleWinter} />
         </div>
       </header>
 
@@ -187,7 +245,10 @@ export default function Sidebar() {
         <div className="pl-6 pr-14 py-6 border-b border-cream/10">
           <Link href="/">
             <div className="text-xl font-playfair font-bold flex items-center gap-2">
-              <Library size={22} strokeWidth={1.6} />
+              <span className="relative inline-flex">
+                <Library size={22} strokeWidth={1.6} />
+                <LogoStar />
+              </span>
               <span>Хлеба и букв</span>
             </div>
             <div className="text-[11px] tracking-[0.2em] uppercase text-cream/45 mt-2">
@@ -314,7 +375,7 @@ export default function Sidebar() {
               иначе солнце визуально съезжало бы вправо на ~11px. */}
           <div className="-ml-2.5 mt-2 flex w-full items-center justify-start">
             <ThemeToggle className="text-cream/50 hover:text-cream" />
-            <WinterToggle className="text-cream/50 hover:text-cream" />
+            <WinterToggle on={winterOn} onToggle={toggleWinter} />
           </div>
         </div>
       </aside>
