@@ -56,6 +56,7 @@ export {
   PanelRightClose,
   Sun,
   Moon,
+  Snowflake,
   Share2,
   Check,
   Bookmark,
