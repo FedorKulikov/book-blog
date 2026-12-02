@@ -91,10 +91,14 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{
             __html: `
               try {
-                var t = localStorage.getItem('theme');
-                if (t === 'winter') {
+                // Зимнее оформление — сезонный слой поверх любой темы:
+                // декабрь и январь. Тему оно не меняет, только дополняет.
+                var m = new Date().getMonth();
+                if (m === 11 || m === 0) {
                   document.documentElement.classList.add('winter');
-                } else if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+                }
+                var t = localStorage.getItem('theme');
+                if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
                   document.documentElement.classList.add('dark');
                 }
               } catch (e) {}
