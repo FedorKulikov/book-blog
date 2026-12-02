@@ -10,9 +10,9 @@ export default function Hero({ title, subtitle, image }: HeroProps) {
       <img
         src={image}
         alt={title}
-        className="absolute inset-0 w-full h-full object-cover"
+        className="hero-image absolute inset-0 w-full h-full object-cover"
       />
-      <div className="absolute inset-0 bg-gradient-to-t from-emerald-dark via-emerald-dark/60 to-emerald-dark/15" />
+      <div className="hero-veil absolute inset-0 bg-gradient-to-t from-emerald-dark via-emerald-dark/60 to-emerald-dark/15" />
       <div className="relative h-full flex flex-col justify-end p-5 md:p-8">
         <h1 className="font-playfair text-2xl sm:text-3xl md:text-5xl font-bold text-cream leading-tight">
           {title}

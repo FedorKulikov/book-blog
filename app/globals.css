@@ -390,3 +390,17 @@ nextjs-portal {
 .winter .post-content h3 {
   color: #dceaf3;
 }
+/* Hero в зимней теме: фотография обложек холоднее и чуть приглушена,
+   поверх — ледяная вуаль вместо тёплого затемнения. */
+.winter .hero-image {
+  filter: saturate(0.72) brightness(0.88) contrast(1.06);
+}
+
+.winter .hero-veil {
+  background-image: linear-gradient(
+    to top,
+    rgba(8, 24, 38, 0.96),
+    rgba(20, 52, 74, 0.58) 55%,
+    rgba(127, 212, 232, 0.16)
+  );
+}
