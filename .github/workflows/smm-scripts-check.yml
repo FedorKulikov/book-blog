@@ -5,9 +5,12 @@ on:
     paths:
       - 'scripts/smm/**'
       - 'app/api/smm/**'
+      - 'app/admin/smm/**'
+      - 'app/admin/AdminClient.tsx'
       - 'lib/smm/**'
       - 'lib/supabase/smm-admin.ts'
       - 'tests/smm-draft-ingress.test.ts'
+      - 'tests/smm-owner-review.test.ts'
       - 'package.json'
       - '.github/workflows/smm-scripts-check.yml'
   push:
@@ -65,6 +68,9 @@ jobs:
       - name: Offline SMM draft ingress tests
         run: npm run test:smm-draft-ingress
 
+      - name: Offline SMM owner review tests
+        run: npm run test:smm-owner-review
+
       - name: TypeScript
         run: npx tsc --noEmit
 
@@ -75,7 +81,14 @@ jobs:
             lib/smm/canonical.ts \
             lib/smm/draft-ingress.ts \
             lib/supabase/smm-admin.ts \
-            tests/smm-draft-ingress.test.ts
+            tests/smm-draft-ingress.test.ts \
+            tests/smm-owner-review.test.ts \
+            app/api/smm/review/route.ts \
+            app/api/smm/approve/route.ts \
+            app/admin/smm/page.tsx \
+            app/admin/smm/SmmReviewClient.tsx \
+            app/admin/AdminClient.tsx \
+            lib/smm/owner-review.ts
 
       - name: Production build
         env:
