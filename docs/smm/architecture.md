@@ -4,9 +4,10 @@
 каждой публикации владельцем, публикация через GitHub Actions, контроль результата
 и отчётность.
 
-**Статус на 3 декабря 2026 года:** это архитектурная спецификация, а не реализация.
-Таблиц SMM, миграций, RLS-политик, API-маршрута, токенов и публикационных workflow
-пока нет. PR #124 меняет только документацию и workflow проверки синтаксиса SMM-скриптов.
+**Статус на 3 декабря 2026 года:** архитектура и read-only пробы описаны в PR #124/#125.
+PR #126 добавляет код защищённого draft ingress и offline-тесты, но не включает БД.
+Таблиц SMM, миграций, RLS-политик, RPC-функций и секретов пока нет; без них маршрут
+закрыт и возвращает 503. Публикационные workflow и реальные запросы к площадкам не созданы.
 
 Telegram — целевая первая площадка для автоматизации после отдельного теста публикации.
 VK пока остаётся ручным каналом: право вызова wall.post ключом сообщества документально
@@ -22,10 +23,15 @@ VK пока остаётся ручным каналом: право вызов�
 | GitHub Actions runner | отдельный Supabase Secret API Key и токен целевой площадки из Environment smm-production | получить одобренную задачу, отправить её и зафиксировать результат | создавать/одобрять черновики, менять payload или поля одобрения |
 | Внутренняя роль БД smm_internal | NOLOGIN, без BYPASSRLS, без внешнего ключа | выполнять строго ограниченные внутренние функции | использоваться как API-роль, иметь вход по паролю или токен |
 
-**Агент не получает Supabase API key.** DSH хранит только отдельный токен SMM_DRAFT_TOKEN.
-Маршрут /api/smm/drafts проверяет его на сервере, ограничивает частоту запросов,
-размер тела и допустимую схему входных данных. Секрет сравнивается способом,
-не раскрывающим время сравнения; значения токенов не попадают в логи.
+**Агент не получает Supabase API key.** DSH хранит только отдельный токен SMM_DRAFT_TOKEN
+длиной не менее 32 случайных байт. Маршрут /api/smm/drafts сравнивает Bearer-токен
+constant-time, ограничивает тело 64 KiB, принимает только application/json и три
+операции создания/обновления черновика. Токен не попадает в логи. Сервер вычисляет
+SHA-256 fingerprint токена и передаёт только его в smm_check_draft_rate_limit;
+сам токен не сохраняется в БД. Лимит по умолчанию — 30 запросов за 60 секунд на один
+токен; проверка должна быть атомарной на стороне БД, не in-memory serverless cache.
+Адресат каждого post сверяется с конфигурационным allowlist SMM_TELEGRAM_CHAT_ID или
+SMM_VK_GROUP_ID.
 
 ### SQL-роль и API key — разные понятия
 
@@ -43,8 +49,12 @@ VK пока остаётся ручным каналом: право вызов�
   для независимой ротации. Но такие ключи всё равно отображаются в одну роль
   service_role и сами по себе не создают разные SQL-права.
 - SMM_DRAFT_TOKEN — отдельный маршрутный секрет, не Supabase Secret API Key.
-  Он хранится в credentials DSH; ключ Supabase хранится только на сервере сайта
-  и в GitHub Environment smm-production соответственно.
+  Он хранится в credentials DSH.
+- Серверный маршрут использует отдельный новый ключ SUPABASE_SMM_SECRET_KEY формата
+  sb_secret_...; runner получает свой ключ из GitHub Environment smm-production.
+  Это разные секреты для независимой ротации, но оба отображаются в роль service_role
+  и сохраняют её BYPASSRLS/full-access свойства. Нельзя считать каждый ключ
+  самостоятельной изолированной ролью.
 
 Важное следствие: Secret API Key — привилегированный ключ с широким доступом и
 BYPASSRLS. Его нельзя считать «узким» только потому, что он отдельный. Ограничение
@@ -291,9 +301,10 @@ RLS-политика чтения использует существующую 
 
 | Публичная операция | Роль | Поведение |
 |---|---|---|
-| smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft |
-| smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft |
-| smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения |
+| smm_check_draft_rate_limit(token_hash, window_seconds, max_requests) | service_role | атомарно ограничить частоту по SHA-256 fingerprint токена; вернуть boolean |
+| smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft; вернуть UUID |
+| smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft; вернуть UUID |
+| smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения; вернуть тот же UUID |
 | smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
 | smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить одну одобренную и наступившую по времени публикацию |
 | smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease |
@@ -304,6 +315,34 @@ RLS-политика чтения использует существующую 
 | smm_resolve_unknown_published(...) | authenticated | владелец подтверждает найденную публикацию |
 | smm_authorize_retry(post_id) | authenticated | владелец явно разрешает повтор при доказанном отсутствии публикации |
 | smm_resolve_unknown_cancelled(post_id) | authenticated | владелец отменяет неопределённую публикацию |
+
+
+### HTTP-контракт draft ingress (код PR #126, БД ещё не установлена)
+
+Единственный публичный вход агента — POST /api/smm/drafts с заголовком
+Authorization: Bearer <SMM_DRAFT_TOKEN>. Поддерживаются только операции:
+
+- create_material: { operation, material: { slug, title, brief, sources } }
+- create_post: { operation, materialId, platform, scheduledAt, payload }
+- update_draft: { operation, postId, scheduledAt, payload }
+
+Payload содержит ровно platform, addressee, scheduled_at, body, image, attachments и
+options. Для Telegram адресат — числовой chat_id, для VK — числовой group_id.
+Оба ID должны совпасть с серверным allowlist; username не используется для
+маршрутизации. Допускаются только относительные пути в приватном Storage с префиксом
+smm/, SHA-256 и размером файла. Сам бинарный файл этот endpoint не принимает:
+upload media будет отдельным шагом; runner всё равно обязан перечитать файл и
+пересчитать SHA-256 перед отправкой.
+
+Маршрут сам формирует canonical JSON с сортировкой ключей по Unicode code point
+и рассчитывает SHA-256 token fingerprint. Хеш payload вычисляет БД из переданной
+канонической строки. Endpoint вызывает только smm_check_draft_rate_limit,
+smm_create_material, smm_create_post или smm_update_draft. Он не возвращает список
+черновиков, не читает их, не меняет статус одобрения и не публикует.
+
+До появления соответствующих RPC-функций и настройки SUPABASE_SMM_SECRET_KEY,
+SMM_DRAFT_TOKEN и allowlist endpoint fail-closed и не создаёт записи. Отсутствие
+RPC трактуется как storage unavailable (503), без вывода внутренней ошибки.
 
 ### Создание черновиков
 
