@@ -20,9 +20,12 @@ on:
     paths:
       - 'scripts/smm/**'
       - 'app/api/smm/**'
+      - 'app/admin/smm/**'
+      - 'app/admin/AdminClient.tsx'
       - 'lib/smm/**'
       - 'lib/supabase/smm-admin.ts'
       - 'tests/smm-draft-ingress.test.ts'
+      - 'tests/smm-owner-review.test.ts'
       - 'package.json'
       - '.github/workflows/smm-scripts-check.yml'
 
