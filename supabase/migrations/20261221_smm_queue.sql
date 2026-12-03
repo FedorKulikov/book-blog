@@ -78,6 +78,7 @@ comment on function public.smm_is_current_user_admin() is
 
 -- The owner is changed to smm_internal after the schema objects are created.
 grant create on schema public to smm_internal;
+grant create on schema private to smm_internal;
 
 -- ---------------------------------------------------------------------------
 -- 2. Four SMM tables
@@ -165,9 +166,9 @@ create table if not exists public.smm_posts (
   constraint smm_posts_attempts_check
     check (attempts >= 0),
   constraint smm_posts_approval_pair_check
-    check ((approved_by is null) = (approved_at is null)),
+    check (approved_by is null or approved_at is not null),
   constraint smm_posts_retry_pair_check
-    check ((retry_authorized_by is null) = (retry_authorized_at is null)),
+    check (retry_authorized_by is null or retry_authorized_at is not null),
   constraint smm_posts_lease_state_check
     check (
       (status in ('claimed', 'sending')
@@ -191,7 +192,7 @@ create table if not exists public.smm_posts (
 
 create table if not exists public.smm_attempts (
   id uuid primary key default pg_catalog.gen_random_uuid(),
-  post_id uuid references public.smm_posts(id) on delete set null,
+  post_id uuid references public.smm_posts(id),
   run_id text,
   phase text not null,
   token_hash text,
@@ -378,10 +379,10 @@ grant select on table public.smm_posts to authenticated;
 grant select on table public.smm_attempts to authenticated;
 grant select on table public.smm_receipts to authenticated;
 
-grant all privileges on table public.smm_materials to smm_internal;
-grant all privileges on table public.smm_posts to smm_internal;
-grant all privileges on table public.smm_attempts to smm_internal;
-grant all privileges on table public.smm_receipts to smm_internal;
+grant select, insert, update on table public.smm_materials to smm_internal;
+grant select, insert, update on table public.smm_posts to smm_internal;
+grant select, insert, delete on table public.smm_attempts to smm_internal;
+grant select, insert on table public.smm_receipts to smm_internal;
 
 -- ---------------------------------------------------------------------------
 -- 4. Internal helpers: strict payload validation and deterministic key
@@ -402,8 +403,11 @@ declare
   v_addressee jsonb;
   v_body text;
   v_chat_number numeric;
+  v_key_count integer;
+  v_payload_scheduled_at timestamptz;
 begin
-  if p_platform not in ('telegram', 'vk')
+  if p_platform is null
+     or p_platform not in ('telegram', 'vk')
      or p_payload_canonical is null
      or pg_catalog.octet_length(p_payload_canonical) > 65536
      or p_scheduled_at is null then
@@ -419,13 +423,17 @@ begin
         using errcode = '22023';
   end;
 
+  select pg_catalog.count(*)::integer
+    into v_key_count
+    from pg_catalog.jsonb_object_keys(v_payload);
+
   if pg_catalog.jsonb_typeof(v_payload) <> 'object'
-     or pg_catalog.jsonb_object_length(v_payload) <> 7
+     or v_key_count <> 7
      or not (v_payload ?& array[
        'platform', 'addressee', 'scheduled_at', 'body',
        'image', 'attachments', 'options'
      ]::text[])
-     or v_payload ->> 'platform' <> p_platform
+     or (v_payload ->> 'platform') is distinct from p_platform
      or pg_catalog.jsonb_typeof(v_payload -> 'addressee') <> 'object'
      or pg_catalog.jsonb_typeof(v_payload -> 'scheduled_at') <> 'string'
      or pg_catalog.jsonb_typeof(v_payload -> 'body') <> 'string'
@@ -440,21 +448,22 @@ begin
   end if;
 
   begin
-    if (v_payload ->> 'scheduled_at')::timestamptz <> p_scheduled_at then
-      raise exception 'SMM payload schedule does not match the queue column'
-        using errcode = '22023';
-    end if;
+    v_payload_scheduled_at := (v_payload ->> 'scheduled_at')::timestamptz;
   exception
-    when invalid_datetime_format or datetime_field_overflow then
+    when others then
       raise exception 'SMM payload schedule is invalid'
         using errcode = '22023';
   end;
 
+  if v_payload_scheduled_at is distinct from p_scheduled_at then
+    raise exception 'SMM payload schedule does not match the queue column'
+      using errcode = '22023';
+  end if;
+
   v_body := v_payload ->> 'body';
   if v_body is null
      or pg_catalog.btrim(v_body) = ''
-     or pg_catalog.char_length(v_body) > 16000
-     or pg_catalog.position(pg_catalog.chr(0) in v_body) > 0 then
+     or pg_catalog.char_length(v_body) > 16000 then
     raise exception 'SMM payload body is invalid'
       using errcode = '22023';
   end if;
@@ -558,7 +567,9 @@ declare
 begin
   if p_token_hash is null
      or p_token_hash !~ '^[a-f0-9]{64}$'
+     or p_window_seconds is null
      or p_window_seconds not between 1 and 3600
+     or p_max_requests is null
      or p_max_requests not between 1 and 300 then
     raise exception 'Invalid SMM rate-limit arguments'
       using errcode = '22023';
@@ -613,6 +624,7 @@ begin
      or pg_catalog.char_length(p_slug) not between 1 and 120
      or p_slug !~ '^[a-z0-9]([a-z0-9-]{0,118}[a-z0-9])?$'
      or p_title is null
+     or pg_catalog.btrim(p_title) = ''
      or pg_catalog.char_length(p_title) not between 3 and 160
      or (p_brief is not null and pg_catalog.char_length(p_brief) > 2000)
      or p_sources is null
@@ -955,7 +967,9 @@ begin
   if p_run_id is null
      or pg_catalog.btrim(p_run_id) = ''
      or pg_catalog.char_length(p_run_id) > 128
+     or p_platform is null
      or p_platform not in ('telegram', 'vk')
+     or p_lease_seconds is null
      or p_lease_seconds not between 30 and 3600 then
     raise exception 'Invalid SMM claim arguments'
       using errcode = '22023';
@@ -1066,7 +1080,7 @@ declare
   v_now timestamptz := pg_catalog.clock_timestamp();
   v_rows integer;
 begin
-  if p_lease_seconds not between 30 and 3600 then
+  if p_lease_seconds is null or p_lease_seconds not between 30 and 3600 then
     raise exception 'Invalid SMM sending lease duration'
       using errcode = '22023';
   end if;
@@ -1535,6 +1549,7 @@ alter function public.smm_resolve_unknown_cancelled(uuid)
   owner to smm_internal;
 
 revoke create on schema public from smm_internal;
+revoke create on schema private from smm_internal;
 
 -- All SECURITY DEFINER functions are closed to PUBLIC and every API role
 -- before the exact single-role grants are applied.
