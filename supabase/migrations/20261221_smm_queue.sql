@@ -29,11 +29,30 @@ begin
 end;
 $role$;
 
-alter role smm_internal nologin noinherit nobypassrls;
+alter role smm_internal
+  nosuperuser nocreatedb nocreaterole noinherit nologin noreplication nobypassrls
+  password null;
+
+do $role_membership$
+declare
+  v_role_oid oid := pg_catalog.to_regrole('smm_internal');
+begin
+  if exists (
+    select 1
+      from pg_catalog.pg_auth_members as membership
+     where membership.member = v_role_oid
+        or membership.roleid = v_role_oid
+  ) then
+    raise exception 'smm_internal must not have role memberships or members';
+  end if;
+end;
+$role_membership$;
 
 create schema if not exists private;
 
-revoke all on schema private from public, anon, authenticated, service_role;
+revoke all on schema private from public, anon, authenticated, service_role, smm_internal;
+revoke all on schema public from smm_internal;
+revoke all on schema auth from smm_internal;
 grant usage on schema private to smm_internal;
 grant usage on schema public to smm_internal;
 grant usage on schema auth to smm_internal;
@@ -376,6 +395,11 @@ grant select on table public.smm_materials to authenticated;
 grant select on table public.smm_posts to authenticated;
 grant select on table public.smm_attempts to authenticated;
 grant select on table public.smm_receipts to authenticated;
+
+revoke all privileges on table public.smm_materials from smm_internal;
+revoke all privileges on table public.smm_posts from smm_internal;
+revoke all privileges on table public.smm_attempts from smm_internal;
+revoke all privileges on table public.smm_receipts from smm_internal;
 
 grant select, insert, update on table public.smm_materials to smm_internal;
 grant select, insert, update on table public.smm_posts to smm_internal;
