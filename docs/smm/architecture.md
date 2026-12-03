@@ -94,7 +94,6 @@ smm_posts
   updated_at timestamptz
   unique (material_id, platform)
   unique (platform, payload_hash)
-  unique (platform, external_id) where external_id is not null
 
 smm_attempts
   id uuid primary key
@@ -115,6 +114,15 @@ smm_receipts
   received_at timestamptz not null
   raw jsonb
   unique (platform, external_id)
+~~~
+
+Частичный уникальный индекс для external_id создаётся отдельной командой, а не
+внутри определения таблицы:
+
+~~~sql
+CREATE UNIQUE INDEX smm_posts_platform_external_id_uidx
+  ON public.smm_posts (platform, external_id)
+  WHERE external_id IS NOT NULL;
 ~~~
 
 ### Решения модели
@@ -259,8 +267,10 @@ RLS-политика чтения использует существующую 
 - Публичные RPC-обёртки находятся в public, используют SECURITY INVOKER и вызывают
   внутреннюю функцию. Каждая обёртка имеет REVOKE EXECUTE FROM PUBLIC/anon и GRANT
   только конкретной роли. В public не создаются широко доступные SECURITY DEFINER API.
-- В private также отзывается EXECUTE у PUBLIC по умолчанию; права выдаются только ролям,
-  которым нужно вызывать соответствующую внутреннюю функцию.
+- Для уже созданных private-функций выполняется REVOKE EXECUTE FROM PUBLIC и выдача
+  минимальных прав нужным ролям. Дополнительно задаётся ALTER DEFAULT PRIVILEGES IN SCHEMA
+  private REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, чтобы новые функции не становились
+  доступными по умолчанию.
 - Создание/изменение/одобрение/claim/finish выполняются только функциями; прямые DML
   права API-ролей на таблицы остаются отозванными.
 - Каждая owner-функция сама проверяет auth.uid() и существующую защищённую роль admin.
