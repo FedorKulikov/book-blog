@@ -141,29 +141,20 @@ begin
     from pg_catalog.pg_policies
    where schemaname = 'public'
      and tablename in ('smm_materials', 'smm_posts', 'smm_attempts', 'smm_receipts')
-     and cmd = 'SELECT'
-     and 'authenticated' = any(roles)
-     and policyname in (
-       'smm_materials_owner_select',
-       'smm_posts_owner_select',
-       'smm_attempts_owner_select',
-       'smm_receipts_owner_select'
-     );
-
-  if v_policy_count <> 4 then
-    raise exception 'expected one authenticated owner SELECT policy per SMM table, found %', v_policy_count;
-  end if;
-
-  select pg_catalog.count(*)::integer
-    into v_policy_count
-    from pg_catalog.pg_policies
-   where schemaname = 'public'
-     and tablename in ('smm_materials', 'smm_posts', 'smm_attempts', 'smm_receipts')
      and cmd = 'ALL'
-     and 'smm_internal' = any(roles);
+     and 'authenticated' = any(roles)
+     and 'smm_internal' = any(roles)
+     and policyname in (
+       'smm_materials_owner_and_internal',
+       'smm_posts_owner_and_internal',
+       'smm_attempts_owner_and_internal',
+       'smm_receipts_owner_and_internal'
+     )
+     and qual like '%smm_is_current_user_admin%'
+     and with_check like '%smm_internal%';
 
   if v_policy_count <> 4 then
-    raise exception 'expected one internal executor policy per SMM table, found %', v_policy_count;
+    raise exception 'expected exactly one owner/internal policy per SMM table, found %', v_policy_count;
   end if;
 
   select pg_catalog.count(*)::integer
