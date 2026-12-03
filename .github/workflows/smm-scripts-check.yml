@@ -4,14 +4,12 @@ on:
   pull_request:
     paths:
       - 'scripts/smm/**'
-      - '.github/workflows/smm-scripts-check.yml'
   push:
     branches:
       - main
       - 'smm/**'
     paths:
       - 'scripts/smm/**'
-      - '.github/workflows/smm-scripts-check.yml'
 
 permissions:
   contents: read
@@ -40,8 +38,8 @@ jobs:
           shopt -s nullglob
           files=(scripts/smm/*.mjs)
           if (( ${#files[@]} == 0 )); then
-            echo "No SMM .mjs files in this ref; syntax check skipped."
-            exit 0
+            echo "ERROR: no scripts/smm/*.mjs files found for this scripts change."
+            exit 1
           fi
           for f in "${files[@]}"; do
             echo "Checking $f"
