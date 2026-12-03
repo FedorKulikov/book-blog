@@ -78,11 +78,6 @@ $function$;
 comment on function public.smm_is_current_user_admin() is
   'Returns true only for the current authenticated user whose protected profiles.role is admin; used by SMM RLS.';
 
--- The owner is changed to smm_internal after the schema objects are created.
-grant create on schema public to smm_internal;
-grant create on schema private to smm_internal;
-grant create on schema private to smm_internal;
-
 -- ---------------------------------------------------------------------------
 -- 2. Four SMM tables
 -- ---------------------------------------------------------------------------
