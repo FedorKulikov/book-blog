@@ -149,3 +149,32 @@ test('approval request is strict JSON with only postId', async () => {
   })
   await assert.rejects(() => readSmmApprovalRequest(extra))
 })
+
+
+test('approval request rejects oversized JSON before parsing', async () => {
+  const request = new Request('https://bukleb.ru/api/smm/approve', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'content-length': '5000',
+    },
+    body: JSON.stringify({ postId, padding: 'x'.repeat(5000) }),
+  })
+  await assert.rejects(() => readSmmApprovalRequest(request), { name: 'RangeError' })
+})
+
+test('approval request rejects non-JSON content type', async () => {
+  const request = new Request('https://bukleb.ru/api/smm/approve', {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain' },
+    body: postId,
+  })
+  await assert.rejects(() => readSmmApprovalRequest(request), { name: 'TypeError' })
+})
+
+test('authentication service failure does not become an unauthenticated success', async () => {
+  const fake = makeClient({ authError: true })
+  const response = await approveSmmOwnerDraft(fake.client, postId)
+  assert.equal(response.status, 503)
+  assert.deepEqual(fake.calls, [])
+})
