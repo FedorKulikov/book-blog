@@ -296,7 +296,9 @@ begin
        and policyname = 'smm_owner_restrictive'
        and permissive = 'RESTRICTIVE'
        and cmd = 'ALL'
-       and 'public' = any(roles)
+       and 'anon' = any(roles)
+       and 'authenticated' = any(roles)
+       and not ('public' = any(roles))
        and qual like '%bucket_id%'
        and qual like '%smm%'
        and with_check like '%bucket_id%'
