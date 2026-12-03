@@ -14,6 +14,7 @@ on:
       - 'tests/smm-owner-review.test.ts'
       - 'package.json'
       - '.github/workflows/smm-scripts-check.yml'
+      - '.github/workflows/smm-telegram-publish.yml'
   push:
     branches:
       - main
@@ -29,6 +30,7 @@ on:
       - 'tests/smm-owner-review.test.ts'
       - 'package.json'
       - '.github/workflows/smm-scripts-check.yml'
+      - '.github/workflows/smm-telegram-publish.yml'
 
 permissions:
   contents: read
@@ -50,6 +52,18 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+
+      - name: Set up Go for actionlint
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.25'
+
+      - name: Lint SMM GitHub Actions
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -color \
+            .github/workflows/smm-scripts-check.yml \
+            .github/workflows/smm-telegram-publish.yml
 
       - name: Install dependencies
         run: npm ci
