@@ -1189,9 +1189,10 @@ payload публикации, корректно описать Supabase keys/RL
 - PR #124 остаётся открытым и не слитым.
 
 
-**Итог CI на актуальном HEAD `5ef0e91bed3daaca06a5fdc31e1d9fdd3118db1f`**
+**Итог CI на commit `5ef0e91bed3daaca06a5fdc31e1d9fdd3118db1f` (архитектура, протокол API и workflow)**
 - Web quality checks: success — https://github.com/FedorKulikov/book-blog/actions/runs/47186081388
 - Guest UX audit: success — https://github.com/FedorKulikov/book-blog/actions/runs/47186080952
 - В Web quality прошли actionlint, TypeScript, ESLint, production build, три существующих migration-check на PostgreSQL 17 и Supabase Auth + Storage integration.
 - SMM scripts check не запускался на PR #124 намеренно: trigger ограничен изменениями `scripts/smm/**`, а сами скрипты входят в PR #125. После обновления PR #125 его базовая ветка уже будет содержать workflow; тогда проверка должна исполнить `node --check` для двух файлов.
 - PR #124 открыт, не слит, `mergeable=true`. SMM-миграций и проверок SMM-БД эти CI jobs не выполняли.
+- После указанного проверенного commit были добавлены только две записи в `docs/WORK_LOG.md` и `docs/project-journal.md`; эти log-only коммиты не запускали повторный code CI. Текущий HEAD PR #124: `75f6307c02974a37293434afe62448e2aa500685`.
