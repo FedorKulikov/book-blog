@@ -1123,3 +1123,10 @@ Bearer-аутентификацию, строгую проверку черно�
   отдельного включения владельцем и secrets environment.
 - Миграции, RLS, production database/data и реальные публикации не менялись.
 - PR #128 остаётся stacked поверх PR #127 и не слит.
+
+**CI PR #128**
+- GitHub Actions SMM scripts and draft ingress check — [PR run #45: success](https://github.com/FedorKulikov/book-blog/actions/runs/47196679704).
+- actionlint проверил smm-scripts-check.yml и smm-telegram-publish.yml.
+- node --check прошёл для всех SMM .mjs; Telegram/probe offline tests — 25 passed, ingress tests — 10 passed, owner review tests — 12 passed.
+- TypeScript, ESLint и production build завершились success. ESLint оставил один warning о неиспользуемом index в owner-review UI из родительского PR #127; ошибок нет.
+- Проверены только CI и offline mocks. Внешние Telegram/VK API не вызывались.
