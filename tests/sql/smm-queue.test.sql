@@ -641,4 +641,70 @@ begin
 end;
 $assert_claimed_recovery$;
 
+-- 4. Private Storage bucket access: an anon user and an authenticated
+-- non-owner cannot see the object; the owner can see it. The fixture row is
+-- rolled back at the end of this script.
+reset role;
+
+insert into storage.objects (bucket_id, name)
+values ('smm', 'smm-test-private-object.bin');
+
+set local role anon;
+do $anon_storage_denied$
+declare
+  v_count integer;
+begin
+  select pg_catalog.count(*)::integer
+    into v_count
+    from storage.objects
+   where bucket_id = 'smm';
+  if v_count <> 0 then
+    raise exception 'anon unexpectedly read an object from the private SMM bucket';
+  end if;
+end;
+$anon_storage_denied$;
+reset role;
+
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '22222222-2222-4222-8222-222222222222',
+  true
+);
+do $non_owner_storage_denied$
+declare
+  v_count integer;
+begin
+  select pg_catalog.count(*)::integer
+    into v_count
+    from storage.objects
+   where bucket_id = 'smm';
+  if v_count <> 0 then
+    raise exception 'authenticated non-owner unexpectedly read the private SMM bucket';
+  end if;
+end;
+$non_owner_storage_denied$;
+reset role;
+
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+do $owner_storage_allowed$
+declare
+  v_count integer;
+begin
+  select pg_catalog.count(*)::integer
+    into v_count
+    from storage.objects
+   where bucket_id = 'smm';
+  if v_count <> 1 then
+    raise exception 'site owner could not read the private SMM Storage object';
+  end if;
+end;
+$owner_storage_allowed$;
+reset role;
+
 rollback;
