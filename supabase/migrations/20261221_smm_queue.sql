@@ -39,12 +39,12 @@ begin
     select 1
       from pg_catalog.pg_auth_members as membership
      where membership.member = (
-       select role.oid from pg_catalog.pg_authid as role
-        where role.rolname = 'smm_internal'
+       select smm_role.oid from pg_catalog.pg_authid as smm_role
+        where smm_role.rolname = 'smm_internal'
      )
         or membership.roleid = (
-       select role.oid from pg_catalog.pg_authid as role
-        where role.rolname = 'smm_internal'
+       select smm_role.oid from pg_catalog.pg_authid as smm_role
+        where smm_role.rolname = 'smm_internal'
      )
   ) then
     raise exception 'smm_internal must not have role memberships or members';
