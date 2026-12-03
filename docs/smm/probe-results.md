@@ -26,10 +26,12 @@
 
 ## Проверки кода
 
+GitHub Actions: [SMM scripts check — PR run #12](https://github.com/FedorKulikov/book-blog/actions/runs/47191044694) — success.
+
 | Проверка | Результат |
 |---|---|
 | node --check для обоих скриптов | ожидает CI PR #125 |
-| Offline smoke tests exit codes 0/1/2/3 | ожидает локальной проверки при подготовке PR |
+| Offline smoke tests | success — 8 passed, 0 failed; PR run #12 |
 | Реальные API-запросы | не выполнялись |
 
 ## Тест публикации
