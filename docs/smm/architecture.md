@@ -305,6 +305,7 @@ RLS-политика чтения использует существующую 
 | smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft; вернуть UUID |
 | smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft; вернуть UUID |
 | smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения; вернуть тот же UUID |
+| smm_list_owner_drafts() | authenticated | только owner/admin: вернуть максимум 100 черновиков для интерфейса проверки; не принимать user_id |
 | smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
 | smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить одну одобренную и наступившую по времени публикацию |
 | smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease |
@@ -343,6 +344,28 @@ smm_create_material, smm_create_post или smm_update_draft. Он не возв
 До появления соответствующих RPC-функций и настройки SUPABASE_SMM_SECRET_KEY,
 SMM_DRAFT_TOKEN и allowlist endpoint fail-closed и не создаёт записи. Отсутствие
 RPC трактуется как storage unavailable (503), без вывода внутренней ошибки.
+
+
+### Экран владельца и отдельное одобрение (код PR #127, RPC ещё не установлены)
+
+- GET /api/smm/review использует обычную пользовательскую Supabase session. Он вызывает
+  только smm_list_owner_drafts() без user_id и возвращает ограниченный предпросмотр:
+  название материала, площадку, время, текст и наличие вложений. Storage path, file
+  hashes и исходный canonical payload клиенту не передаются.
+- POST /api/smm/approve принимает только postId. Он не принимает approved_by,
+  user_id, payload, platform, время или текст.
+- В обоих RPC сервер БД сам получает auth.uid() из проверенного пользовательского JWT
+  и требует profiles.role='admin'. Moderator, service_role и SMM_DRAFT_TOKEN не
+  считаются владельцем и не могут одобрить пост через этот путь.
+- smm_approve_post повторно проверяет status='draft', связанный material не archived,
+  целостность payload/hash и совпадение platform/scheduled_at; одобряет только одну
+  версию одной площадки и возвращает тот же post UUID. Если draft изменился после
+  предпросмотра, одобрение должно завершиться отказом.
+- UI показывает каждую платформу отдельной карточкой и требует отдельного действия
+  владельца для каждого post. Групповое approve отсутствует. После успешного RPC
+  элемент убирается из списка черновиков.
+- Пока RPC не созданы, экран показывает недоступность очереди; он не подменяет ошибку
+  пустым списком и не предполагает, что публикация уже включена.
 
 ### Создание черновиков
 
