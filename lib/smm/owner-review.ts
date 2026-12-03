@@ -98,7 +98,15 @@ function validateDraftRow(value: unknown): SmmOwnerDraft | null {
     const payload = JSON.parse(canonical) as unknown
     if (!isRecord(payload)) return null
     if (payload.platform !== platform || payload.scheduled_at !== scheduledAt) return null
-    if (typeof payload.body !== 'string' || payload.body.length < 1) return null
+    if (
+      Object.keys(payload).sort().join(',') !== 'addressee,attachments,body,image,options,platform,scheduled_at' ||
+      typeof payload.body !== 'string' ||
+      payload.body.length < 1 ||
+      !Array.isArray(payload.attachments) ||
+      (payload.image !== null && !isRecord(payload.image)) ||
+      !isRecord(payload.addressee) ||
+      !isRecord(payload.options)
+    ) return null
     if (canonicalizeJson(payload) !== canonical || sha256Hex(canonical) !== hash) return null
     return {
       id,
@@ -198,14 +206,42 @@ export async function readSmmApprovalRequest(request: Request): Promise<unknown>
     throw new TypeError('content_type_must_be_json')
   }
 
-  const body = await request.text()
-  if (Buffer.byteLength(body, 'utf8') > 4096) {
-    throw new RangeError('body_too_large')
+  const contentLength = request.headers.get('content-length')
+  if (contentLength !== null) {
+    if (!/^\d+$/.test(contentLength)) throw new TypeError('invalid_content_length')
+    if (Number(contentLength) > 4096) throw new RangeError('body_too_large')
+  }
+  if (!request.body) throw new SyntaxError('empty_body')
+
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > 4096) {
+        await reader.cancel().catch(() => undefined)
+        throw new RangeError('body_too_large')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+
+  const bytes = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)))
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new SyntaxError('invalid_utf8')
   }
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(body)
+    parsed = JSON.parse(text)
   } catch {
     throw new SyntaxError('invalid_json')
   }
