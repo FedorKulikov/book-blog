@@ -85,11 +85,17 @@ function validateDraftRow(value: unknown): SmmOwnerDraft | null {
     (platform !== 'telegram' && platform !== 'vk') ||
     typeof scheduledAt !== 'string' ||
     !UTC_PATTERN.test(scheduledAt) ||
-    !Number.isFinite(Date.parse(scheduledAt)) ||
     typeof canonical !== 'string' ||
     Buffer.byteLength(canonical, 'utf8') > 64 * 1024 ||
     typeof hash !== 'string' ||
     !/^[a-f0-9]{64}$/.test(hash)
+  ) {
+    return null
+  }
+  const schedule = new Date(scheduledAt)
+  if (
+    !Number.isFinite(schedule.getTime()) ||
+    schedule.toISOString().slice(0, 19) !== scheduledAt.slice(0, 19)
   ) {
     return null
   }
