@@ -649,6 +649,8 @@ reset role;
 insert into storage.objects (bucket_id, name)
 values ('smm', 'smm-test-private-object.bin');
 
+-- Clear the synthetic owner JWT claim before exercising the anon role.
+select pg_catalog.set_config('request.jwt.claim.sub', '', true);
 set local role anon;
 do $anon_storage_denied$
 declare
