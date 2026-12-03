@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { publishTelegramOnce } from './publish-telegram.mjs'
 
 const runId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -277,5 +277,37 @@ test('sending transition failure never calls Telegram', async () => {
   const fixture = deps({ startSending: false })
   const result = await publishTelegramOnce(fixture.dependencies)
   assert.equal(result.status, 'not_sent')
+  assert.equal(fixture.sent.length, 0)
+})
+
+
+test('database UTC offset serialization is compared by instant, not string spelling', async () => {
+  const fixture = deps({
+    claimed: [makeRow(makePayload(), { scheduled_at: '2026-12-10T10:00:00+00:00' })],
+  })
+  const result = await publishTelegramOnce(fixture.dependencies)
+  assert.equal(result.status, 'published')
+  assert.equal(fixture.sent.length, 1)
+})
+
+test('HTTP 200 with a definite Telegram 4xx API error is failed, not unknown', async () => {
+  const fixture = deps({
+    fetchResponse: new Response(JSON.stringify({
+      ok: false,
+      error_code: 400,
+      description: 'Bad Request',
+    }), { status: 200 }),
+  })
+  const result = await publishTelegramOnce(fixture.dependencies)
+  assert.equal(result.status, 'failed')
+  assert.equal(result.code, 'telegram_rejected_400')
+  assert.equal(fixture.sent.length, 1)
+  assert.equal(fixture.calls.some(call => call.name === 'smm_finish_failed'), true)
+})
+
+test('uncertain sending transition never sends to Telegram', async () => {
+  const fixture = deps({ rpcErrors: { smm_start_sending: true } })
+  const result = await publishTelegramOnce(fixture.dependencies)
+  assert.equal(result.status, 'state_uncertain_before_send')
   assert.equal(fixture.sent.length, 0)
 })
