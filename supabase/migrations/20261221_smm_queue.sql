@@ -1786,24 +1786,36 @@ begin
     from pg_catalog.pg_policies
    where schemaname = 'public'
      and tablename in ('smm_materials', 'smm_posts', 'smm_attempts', 'smm_receipts')
-     and cmd = 'SELECT'
+     and cmd = 'ALL'
      and 'authenticated' = any(roles)
-     and policyname like 'smm\_%\_owner\_select' escape '\';
+     and 'smm_internal' = any(roles)
+     and policyname in (
+       'smm_materials_owner_and_internal',
+       'smm_posts_owner_and_internal',
+       'smm_attempts_owner_and_internal',
+       'smm_receipts_owner_and_internal'
+     )
+     and qual like '%smm_is_current_user_admin%'
+     and with_check like '%smm_internal%';
 
   if v_owner_policy_count <> 4 then
-    raise exception 'Expected exactly one owner SELECT policy per SMM table, found %', v_owner_policy_count;
+    raise exception 'Expected exactly one combined owner/internal policy per SMM table, found %', v_owner_policy_count;
   end if;
 
   select pg_catalog.count(*)::integer
     into v_smm_internal_count
     from pg_catalog.pg_roles
    where rolname = 'smm_internal'
+     and rolsuper = false
+     and rolcreatedb = false
+     and rolcreaterole = false
      and rolcanlogin = false
      and rolinherit = false
+     and rolreplication = false
      and rolbypassrls = false;
 
   if v_smm_internal_count <> 1 then
-    raise exception 'smm_internal must be NOLOGIN NOINHERIT NOBYPASSRLS';
+    raise exception 'smm_internal must be non-login, non-inheriting, non-privileged and NOBYPASSRLS';
   end if;
 
   if has_table_privilege('service_role', 'public.smm_materials', 'SELECT')
