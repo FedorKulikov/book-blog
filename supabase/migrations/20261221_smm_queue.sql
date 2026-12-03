@@ -426,10 +426,6 @@ begin
         using errcode = '22023';
   end;
 
-  select pg_catalog.count(*)::integer
-    into v_key_count
-    from pg_catalog.jsonb_object_keys(v_payload);
-
   if pg_catalog.jsonb_typeof(v_payload) is distinct from 'object' then
     raise exception 'SMM payload must be a JSON object'
       using errcode = '22023';
@@ -1517,8 +1513,11 @@ $function$;
 -- 9. Function ownership and exact EXECUTE grants
 -- ---------------------------------------------------------------------------
 
--- CREATE is needed only while changing function owners in public; remove it
--- immediately afterwards. smm_internal keeps USAGE only.
+-- CREATE is needed only while changing function owners in public/private;
+-- remove it immediately afterwards. smm_internal keeps USAGE only.
+grant create on schema public to smm_internal;
+grant create on schema private to smm_internal;
+
 alter function private.smm_validate_payload(text, text, timestamptz)
   owner to smm_internal;
 alter function private.smm_make_idempotency_key(uuid, text, text)
