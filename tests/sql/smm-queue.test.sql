@@ -101,7 +101,7 @@ begin
     'public.smm_attempts',
     'public.smm_receipts'
   ] loop
-    if not pg_catalog.coalesce(
+    if not coalesce(
       (select c.relrowsecurity
          from pg_catalog.pg_class as c
         where c.oid = v_table::regclass),
@@ -242,7 +242,7 @@ declare
   v_post_claimed uuid;
   v_post_sending uuid;
   v_post_hash_one uuid;
-  v_scheduled_at timestamptz := pg_catalog.clock_timestamp() - interval '1 day';
+  v_scheduled_at timestamptz := pg_catalog.date_trunc('second', pg_catalog.clock_timestamp() - interval '1 day');
   v_scheduled_text text;
   v_payload_owner text;
   v_payload_claimed text;
@@ -360,12 +360,6 @@ begin
   perform public.smm_approve_post(
     pg_catalog.current_setting('smm.test.owner_post')::uuid
   );
-  perform public.smm_approve_post(
-    pg_catalog.current_setting('smm.test.sending_post')::uuid
-  );
-  perform public.smm_approve_post(
-    pg_catalog.current_setting('smm.test.claimed_post')::uuid
-  );
 end;
 $owner_approval$;
 
@@ -399,6 +393,18 @@ begin
 end;
 $double_claim$;
 
+reset role;
+
+-- Approve only the next fixture so the claim remains deterministic.
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+select public.smm_approve_post(
+  pg_catalog.current_setting('smm.test.sending_post')::uuid
+);
 reset role;
 
 -- 2. A sending lease that expires becomes unknown, never approved/retryable.
@@ -468,6 +474,18 @@ begin
   end if;
 end;
 $assert_unknown$;
+
+-- Approve the final fixture only after the sending recovery has completed.
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+select public.smm_approve_post(
+  pg_catalog.current_setting('smm.test.claimed_post')::uuid
+);
+reset role;
 
 -- 3. An expired claimed lease returns to approved and audits the ORIGINAL
 -- run_id before clearing the live run_id column.
