@@ -36,6 +36,8 @@ create schema if not exists private;
 revoke all on schema private from public, anon, authenticated, service_role;
 grant usage on schema private to smm_internal;
 grant usage on schema public to smm_internal;
+grant usage on schema auth to smm_internal;
+grant execute on function auth.uid() to smm_internal;
 
 create or replace function private.smm_is_admin(p_user_id uuid)
 returns boolean
@@ -78,6 +80,7 @@ comment on function public.smm_is_current_user_admin() is
 
 -- The owner is changed to smm_internal after the schema objects are created.
 grant create on schema public to smm_internal;
+grant create on schema private to smm_internal;
 grant create on schema private to smm_internal;
 
 -- ---------------------------------------------------------------------------
@@ -427,8 +430,16 @@ begin
     into v_key_count
     from pg_catalog.jsonb_object_keys(v_payload);
 
-  if pg_catalog.jsonb_typeof(v_payload) <> 'object'
-     or v_key_count <> 7
+  if pg_catalog.jsonb_typeof(v_payload) is distinct from 'object' then
+    raise exception 'SMM payload must be a JSON object'
+      using errcode = '22023';
+  end if;
+
+  select pg_catalog.count(*)::integer
+    into v_key_count
+    from pg_catalog.jsonb_object_keys(v_payload);
+
+  if v_key_count <> 7
      or not (v_payload ?& array[
        'platform', 'addressee', 'scheduled_at', 'body',
        'image', 'attachments', 'options'
