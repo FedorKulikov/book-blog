@@ -1217,3 +1217,24 @@ payload публикации, корректно описать Supabase keys/RL
 - В рамках этой работы токены не запрашивались; внешние Telegram/VK API не вызывались; публикаций и изменений данных не было.
 - Supabase migrations, tables, grants, RLS, production data и secrets не менялись.
 - PR #125 оставлен открытым и не слит.
+
+## 2026-12-03 — SMM PR-3: защищённый вход для черновиков
+
+**Задача**
+Добавить первый слой между DSH-агентом и будущей SMM-БД: отдельную
+Bearer-аутентификацию, строгую проверку черновиков, canonical JSON и узкий набор RPC.
+
+**Сделано**
+- Добавлен POST /api/smm/drafts с операциями create_material, create_post и update_draft. Маршрут не умеет читать чужие записи, одобрять или публиковать.
+- Добавлен отдельный серверный Supabase client через SUPABASE_SMM_SECRET_KEY формата sb_secret_; ключ не передаётся агенту и не переиспользуется runner.
+- SMM_DRAFT_TOKEN — минимум 32 случайных байта, сравнивается constant-time; сервер передаёт БД только SHA-256 fingerprint для атомарного rate limit (30 запросов/60 секунд).
+- Валидация ограничивает body 64 KiB, проверяет платформу, numeric allowlist ID, UTC расписание, длины текста, источники, относительные Storage paths, SHA-256 файлов и размеры.
+- Добавлены canonical JSON serializer с Unicode code point сортировкой и SHA-256 helper; подготовлены offline-тесты на auth, конфигурацию, лимиты, канонизацию, allowlist, RPC и ошибки.
+- GitHub Actions для SMM расширен: npm ci, node --check, offline test, TypeScript и ESLint для нового ingress.
+- docs/smm/architecture.md дополнен контрактом HTTP/RPC и текущим состоянием.
+
+**Границы**
+- SMM migration/RPC-функций пока нет; до их появления endpoint возвращает 503 и не создаёт записи.
+- Секреты не создавались и не добавлялись в GitHub/Layero; реальные запросы к Telegram/VK не выполнялись.
+- Production Supabase, DB schema, RLS, Storage и production data не менялись.
+- PR #126 остаётся stacked поверх PR #125 и не слит.
