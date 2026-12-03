@@ -43,6 +43,10 @@ drop policy if exists smm_materials_owner_select on public.smm_materials;
 drop policy if exists smm_posts_owner_select on public.smm_posts;
 drop policy if exists smm_attempts_owner_select on public.smm_attempts;
 drop policy if exists smm_receipts_owner_select on public.smm_receipts;
+drop policy if exists smm_materials_owner_and_internal on public.smm_materials;
+drop policy if exists smm_posts_owner_and_internal on public.smm_posts;
+drop policy if exists smm_attempts_owner_and_internal on public.smm_attempts;
+drop policy if exists smm_receipts_owner_and_internal on public.smm_receipts;
 
 -- Remove the RPC surface before its private helpers.
 drop function if exists public.smm_check_draft_rate_limit(text, integer, integer);
