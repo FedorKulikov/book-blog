@@ -7,6 +7,7 @@ on:
       - 'app/api/smm/**'
       - 'app/admin/smm/**'
       - 'app/admin/AdminClient.tsx'
+      - '.github/workflows/smm-telegram-publish.yml'
       - 'lib/smm/**'
       - 'lib/supabase/smm-admin.ts'
       - 'tests/smm-draft-ingress.test.ts'
@@ -89,6 +90,8 @@ jobs:
             lib/supabase/smm-admin.ts \
             tests/smm-draft-ingress.test.ts \
             tests/smm-owner-review.test.ts \
+            scripts/smm/publish-telegram.mjs \
+            scripts/smm/publish-telegram.test.mjs \
             app/api/smm/review/route.ts \
             app/api/smm/approve/route.ts \
             app/admin/smm/page.tsx \
