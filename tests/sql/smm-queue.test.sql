@@ -1,9 +1,10 @@
 \set ON_ERROR_STOP on
 
--- Run ONLY against a disposable PostgreSQL 17 database as a database owner.
--- This test bootstraps the minimal Supabase roles/Auth/Storage fixtures when
--- absent, applies the migration twice to prove idempotency, then rolls back
--- every synthetic Auth/profile/SMM row.
+-- Run ONLY against a newly-created disposable PostgreSQL 17 database as superuser:
+--   psql -v ON_ERROR_STOP=1 -f tests/sql/smm-queue.test.sql
+-- This test bootstraps minimal Supabase roles/Auth/Storage fixtures when absent,
+-- applies the migration twice to prove idempotency, then rolls back every
+-- synthetic Auth/profile/SMM row. The schema objects remain only in the throwaway DB.
 --
 -- No real Supabase project, production user, real channel ID, or social API is used.
 -- The synthetic Telegram chat_id below is -1 and is not a real destination.
