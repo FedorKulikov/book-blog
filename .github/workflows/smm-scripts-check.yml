@@ -1,0 +1,49 @@
+name: SMM scripts check
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/smm/**'
+      - '.github/workflows/smm-scripts-check.yml'
+  push:
+    branches:
+      - main
+      - 'smm/**'
+    paths:
+      - 'scripts/smm/**'
+      - '.github/workflows/smm-scripts-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smm-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: node --check
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(scripts/smm/*.mjs)
+          if (( ${#files[@]} == 0 )); then
+            echo "No SMM .mjs files in this ref; syntax check skipped."
+            exit 0
+          fi
+          for f in "${files[@]}"; do
+            echo "Checking $f"
+            node --check "$f"
+          done
