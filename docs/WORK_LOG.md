@@ -1269,3 +1269,49 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [PR run #35: success](https://github.com/FedorKulikov/book-blog/actions/runs/47194895453).
 - Успешно прошли node --check, offline test:smm-draft-ingress, offline test:smm-owner-review, TypeScript, ESLint и production build.
 - Подтверждена только корректность кода и сборки. RPC/БД и production доступ не проверялись.
+
+## 2026-12-03 — SMM PR-5: guarded Telegram publisher
+
+**Задача**
+Подготовить однократный runner для Telegram: публикация только owner-approved
+постов, сверка payload/изображений и консервативная обработка неопределённых ответов.
+
+**Сделано**
+- Добавлен scripts/smm/publish-telegram.mjs: один claim за запуск, lease recovery,
+  проверка статуса/run_id/platform, canonical JSON/SHA-256, schedule и allowlist
+  целевого chat_id.
+- Для изображения runner сначала проверяет Blob size, затем фактические bytes и
+  SHA-256 в приватном Storage bucket smm-media; MIME сверяется с сигнатурой.
+  Поддержаны JPEG/PNG; только текст или одно изображение. Неподдерживаемые attachments
+  отклоняются до вызова Telegram.
+- Переход claimed → sending выполняется отдельной RPC. Если transition RPC теряет
+  ответ, Telegram не вызывается, а lease recovery консервативно разберёт claimed/sending.
+- В Telegram вызывается только sendMessage или sendPhoto. На успехе сохраняются
+  external_id, внешний URL (если есть username канала) и hash безопасного receipt.
+  Токен Bot API находится в URL по требованиям Telegram, поэтому URL и сырые ошибки
+  никогда не логируются.
+- Однозначный 4xx отказ — failed/known-unsent; timeout, network, 5xx,
+  invalid receipt и ошибка сохранения успешного receipt — unknown. Ни один исход
+  не запускает автоматический повтор отправки. Unknown требует ручного решения
+  владельца.
+- Добавлен workflow smm-telegram-publish.yml: cron каждые 5 минут и manual dispatch,
+  только main + environment smm-production + явная Repository Variable
+  SMM_TELEGRAM_PUBLISH_ENABLED=true; pull_request trigger отсутствует. По умолчанию
+  переменная не задана — отправка выключена.
+- Требуемые environment secrets: SUPABASE_URL, SUPABASE_SMM_RUNNER_SECRET_KEY,
+  TELEGRAM_BOT_TOKEN; Repository/Environment variable: SMM_TELEGRAM_CHAT_ID,
+  SMM_TELEGRAM_PUBLISH_ENABLED. Значения не хранятся в репозитории и в этот PR
+  не добавляются.
+- Добавлены offline-тесты для idle/success/future schedule/target mismatch/media
+  integrity/API 4xx and 5xx/timeout/receipt write failure/lease uncertainty.
+- Обновлены SMM syntax/test/lint workflow, функция smm_release_claim добавлена
+  в архитектурный контракт, оба журнала.
+
+**Границы**
+- RPC функций, таблиц и Storage bucket пока нет; runner fail-closed при отсутствии
+  DB contract/credentials. Ни одна настоящая Telegram/VK API операция не выполнялась.
+- GitHub Environment, variables и secrets не создавались/не изменялись.
+- SMM_TELEGRAM_PUBLISH_ENABLED не установлен; workflow не сможет публиковать без
+  отдельного включения владельцем и secrets environment.
+- Миграции, RLS, production database/data и реальные публикации не менялись.
+- PR #128 остаётся stacked поверх PR #127 и не слит.
