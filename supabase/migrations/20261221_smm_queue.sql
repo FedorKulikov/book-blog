@@ -1697,28 +1697,28 @@ create policy smm_owner_restrictive
   as restrictive
   for all to public
   using (
-    bucket_id <> 'smm'
-    or (
-      (select auth.uid()) is not null
-      and exists (
+    case
+      when bucket_id <> 'smm' then true
+      when (select auth.uid()) is null then false
+      else exists (
         select 1
           from public.profiles as profile
          where profile.id = (select auth.uid())
            and profile.role = 'admin'
       )
-    )
+    end
   )
   with check (
-    bucket_id <> 'smm'
-    or (
-      (select auth.uid()) is not null
-      and exists (
+    case
+      when bucket_id <> 'smm' then true
+      when (select auth.uid()) is null then false
+      else exists (
         select 1
           from public.profiles as profile
          where profile.id = (select auth.uid())
            and profile.role = 'admin'
       )
-    )
+    end
   );
 
 -- ---------------------------------------------------------------------------
