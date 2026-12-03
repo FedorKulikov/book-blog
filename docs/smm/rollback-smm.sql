@@ -77,20 +77,33 @@ drop table if exists public.smm_attempts;
 drop table if exists public.smm_posts;
 drop table if exists public.smm_materials;
 
--- Delete only the now-empty SMM bucket metadata row; never remove objects.
-delete from storage.buckets
- where id = 'smm'
-   and not exists (
-     select 1
-       from storage.objects
-      where bucket_id = 'smm'
-   );
+-- Keep the bucket metadata row. The migration deliberately uses ON CONFLICT DO NOTHING,
+-- so an empty bucket with ID smm could have existed before this migration. After
+-- confirming that this migration created it, an owner may remove that empty bucket
+-- manually in a separate, deliberate maintenance action.
 
 -- Revoke only the grants introduced for the dedicated internal role.
 revoke all on schema public from smm_internal;
 revoke all on schema private from smm_internal;
 revoke all on schema auth from smm_internal;
 revoke execute on function auth.uid() from smm_internal;
+
+-- Refuse to remove a pre-existing or repurposed role. The migration sets
+-- this marker only when it creates smm_internal itself.
+do $role_guard$
+declare
+  v_comment text;
+begin
+  select pg_catalog.shobj_description(internal_role.oid, 'pg_authid')
+    into v_comment
+    from pg_catalog.pg_authid as internal_role
+   where internal_role.rolname = 'smm_internal';
+
+  if v_comment is distinct from 'Managed by supabase/migrations/20261221_smm_queue.sql' then
+    raise exception 'Rollback refused: smm_internal is not marked as owned by this migration';
+  end if;
+end;
+$role_guard$;
 
 -- The role must no longer own SMM objects. DROP ROLE intentionally has no CASCADE.
 drop role if exists smm_internal;
