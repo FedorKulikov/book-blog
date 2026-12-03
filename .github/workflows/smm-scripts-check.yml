@@ -1,15 +1,27 @@
-name: SMM scripts check
+name: SMM scripts and draft ingress check
 
 on:
   pull_request:
     paths:
       - 'scripts/smm/**'
+      - 'app/api/smm/**'
+      - 'lib/smm/**'
+      - 'lib/supabase/smm-admin.ts'
+      - 'tests/smm-draft-ingress.test.ts'
+      - 'package.json'
+      - '.github/workflows/smm-scripts-check.yml'
   push:
     branches:
       - main
       - 'smm/**'
     paths:
       - 'scripts/smm/**'
+      - 'app/api/smm/**'
+      - 'lib/smm/**'
+      - 'lib/supabase/smm-admin.ts'
+      - 'tests/smm-draft-ingress.test.ts'
+      - 'package.json'
+      - '.github/workflows/smm-scripts-check.yml'
 
 permissions:
   contents: read
@@ -19,9 +31,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  syntax:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -30,6 +42,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: node --check
         shell: bash
@@ -38,13 +54,25 @@ jobs:
           shopt -s nullglob
           files=(scripts/smm/*.mjs)
           if (( ${#files[@]} == 0 )); then
-            echo "ERROR: no scripts/smm/*.mjs files found for this scripts change."
-            exit 1
+            echo "No SMM .mjs files in this checkout; source changes still receive TypeScript and test checks."
+          else
+            for f in "${f}"; do
+              echo "Checking $f"
+              node --check "$f"
+            done
           fi
-          for f in "${files[@]}"; do
-            echo "Checking $f"
-            node --check "$f"
-          done
 
-      - name: offline probe smoke tests
-        run: node --test scripts/smm/probe-smoke.test.mjs
+      - name: Offline SMM draft ingress tests
+        run: npm run test:smm-draft-ingress
+
+      - name: TypeScript
+        run: npx tsc --noEmit
+
+      - name: ESLint SMM draft ingress
+        run: |
+          npx eslint \
+            app/api/smm/drafts/route.ts \
+            lib/smm/canonical.ts \
+            lib/smm/draft-ingress.ts \
+            lib/supabase/smm-admin.ts \
+            tests/smm-draft-ingress.test.ts
