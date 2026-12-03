@@ -1720,7 +1720,7 @@ drop policy if exists smm_owner_restrictive on storage.objects;
 create policy smm_owner_restrictive
   on storage.objects
   as restrictive
-  for all to public
+  for all to anon, authenticated
   using (
     case
       when bucket_id <> 'smm' then true
@@ -1907,7 +1907,9 @@ begin
        and policyname = 'smm_owner_restrictive'
        and permissive = 'RESTRICTIVE'
        and cmd = 'ALL'
-       and 'public' = any(roles)
+       and 'anon' = any(roles)
+       and 'authenticated' = any(roles)
+       and not ('public' = any(roles))
        and qual like '%bucket_id%'
        and qual like '%smm%'
        and with_check like '%bucket_id%'
