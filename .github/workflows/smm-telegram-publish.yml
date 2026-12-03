@@ -1,0 +1,53 @@
+name: SMM Telegram publisher
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      confirm_single_run:
+        description: 'Подтверждаю один запуск Telegram publisher в smm-production'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smm-telegram-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.SMM_TELEGRAM_PUBLISH_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || inputs.confirm_single_run == true)
+    runs-on: ubuntu-latest
+    environment: smm-production
+    timeout-minutes: 5
+    steps:
+      - name: Check out approved main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run one Telegram publishing attempt
+        env:
+          SMM_TELEGRAM_PUBLISH_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SMM_RUNNER_SECRET_KEY: ${{ secrets.SUPABASE_SMM_RUNNER_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          SMM_TELEGRAM_CHAT_ID: ${{ vars.SMM_TELEGRAM_CHAT_ID }}
+        run: node scripts/smm/publish-telegram.mjs
