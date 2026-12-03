@@ -1072,3 +1072,8 @@ Bearer-аутентификацию, строгую проверку черно�
 - БД, RLS, Storage и production data не менялись; миграции не создавались/не применялись; секреты не создавались.
 - Секреты, реальные API-запросы и публикации не использовались.
 - PR #127 остаётся stacked поверх PR #126 и не слит.
+
+**CI PR #127**
+- GitHub Actions SMM scripts and draft ingress check — [PR run #35: success](https://github.com/FedorKulikov/book-blog/actions/runs/47194895453).
+- Успешно прошли node --check, offline test:smm-draft-ingress, offline test:smm-owner-review, TypeScript, ESLint и production build.
+- Подтверждена только корректность кода и сборки. RPC/БД и production доступ не проверялись.
