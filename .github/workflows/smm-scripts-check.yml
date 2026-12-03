@@ -90,7 +90,6 @@ jobs:
             app/api/smm/approve/route.ts \
             app/admin/smm/page.tsx \
             app/admin/smm/SmmReviewClient.tsx \
-            app/admin/AdminClient.tsx \
             lib/smm/owner-review.ts
 
       - name: Production build
