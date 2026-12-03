@@ -114,7 +114,7 @@ function requireRecord(value, code) {
 function validUtcDate(value) {
   if (
     typeof value !== 'string' ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|\+00:00)$/.test(value)
   ) {
     return false
   }
@@ -152,7 +152,8 @@ function validateClaim(row, runId, config, now) {
     Object.keys(payload).sort().join(',') !==
       'addressee,attachments,body,image,options,platform,scheduled_at' ||
     payload.platform !== 'telegram' ||
-    payload.scheduled_at !== row.scheduled_at ||
+    !validUtcDate(payload.scheduled_at) ||
+    Date.parse(payload.scheduled_at) !== Date.parse(row.scheduled_at) ||
     canonicalizeJson(payload) !== row.payload_canonical ||
     sha256Hex(row.payload_canonical) !== row.payload_hash
   ) {
@@ -251,14 +252,19 @@ async function downloadAndVerifyImage(client, image) {
     throw new RunnerError('media_download_failed')
   }
 
+  if (
+    !Number.isSafeInteger(result.data.size) ||
+    result.data.size !== image.bytes ||
+    result.data.size > MAX_IMAGE_BYTES
+  ) {
+    throw new RunnerError('media_size_mismatch')
+  }
+
   let bytes
   try {
     bytes = new Uint8Array(await result.data.arrayBuffer())
   } catch {
     throw new RunnerError('media_download_failed')
-  }
-  if (bytes.byteLength !== image.bytes || bytes.byteLength > MAX_IMAGE_BYTES) {
-    throw new RunnerError('media_size_mismatch')
   }
   if (sha256Hex(bytes) !== image.sha256) {
     throw new RunnerError('media_hash_mismatch')
@@ -333,11 +339,20 @@ async function sendTelegram(config, payload, image, fetchImpl) {
       const errorCode = Number.isInteger(responseJson?.error_code)
         ? responseJson.error_code
         : null
-      if (errorCode !== null && errorCode >= 500) {
+      if (
+        response.status >= 500 ||
+        (errorCode !== null && errorCode >= 500)
+      ) {
         return { status: 'unknown', code: 'telegram_server_error' }
       }
-      if (response.status >= 400 && response.status < 500) {
-        return { status: 'failed', code: 'telegram_rejected_' + response.status }
+      if (
+        (response.status >= 400 && response.status < 500) ||
+        (errorCode !== null && errorCode >= 400 && errorCode < 500)
+      ) {
+        return {
+          status: 'failed',
+          code: 'telegram_rejected_' + (errorCode ?? response.status),
+        }
       }
       return { status: 'unknown', code: 'telegram_response_uncertain' }
     }
@@ -508,9 +523,21 @@ export async function publishTelegramOnce(dependencies = {}) {
       p_lease_seconds: LEASE_SECONDS,
     })
   } catch {
-    return { status: 'not_sent', code: 'sending_claim_failed', postId }
+    // The RPC response may be lost after the DB transition. No Telegram request was sent;
+    // leave lease recovery to distinguish claimed (approved again) from sending (unknown).
+    return { status: 'state_uncertain_before_send', code: 'sending_claim_failed', postId }
   }
-  if (started !== true) return { status: 'not_sent', code: 'sending_claim_lost', postId }
+  if (started !== true) {
+    try {
+      await callRpc(client, 'smm_release_claim', {
+        p_post_id: postId,
+        p_run_id: runId,
+      })
+    } catch {
+      // If the release response is lost, expired claimed-lease recovery remains safe.
+    }
+    return { status: 'not_sent', code: 'sending_claim_lost', postId }
+  }
 
   const outcome = await sendTelegram(config, validated.payload, image, fetchImpl)
 
