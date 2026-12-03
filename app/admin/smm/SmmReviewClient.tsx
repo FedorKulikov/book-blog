@@ -37,39 +37,56 @@ export default function SmmReviewClient() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  const fetchDrafts = useCallback(async (): Promise<Draft[]> => {
+    const response = await fetch('/api/smm/review', {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+    })
+    const data = await response.json() as { drafts?: Draft[] } & ApiError
+    if (!response.ok || !Array.isArray(data.drafts)) {
+      if (response.status === 503) {
+        throw new Error('SMM-хранилище ещё не подключено. Черновики пока недоступны.')
+      }
+      if (response.status === 403) {
+        throw new Error('Одобрять публикации может только владелец сайта.')
+      }
+      if (response.status === 401) {
+        throw new Error('Сессия истекла. Войдите в аккаунт заново.')
+      }
+      throw new Error('Не удалось загрузить очередь черновиков.')
+    }
+    return data.drafts
+  }, [])
+
   const loadDrafts = useCallback(async () => {
     setLoading(true)
     setLoadError(null)
     try {
-      const response = await fetch('/api/smm/review', {
-        method: 'GET',
-        cache: 'no-store',
-        credentials: 'same-origin',
-      })
-      const data = await response.json() as { drafts?: Draft[] } & ApiError
-      if (!response.ok || !Array.isArray(data.drafts)) {
-        if (response.status === 503) {
-          throw new Error('SMM-хранилище ещё не подключено. Черновики пока недоступны.')
-        }
-        if (response.status === 403) {
-          throw new Error('Одобрять публикации может только владелец сайта.')
-        }
-        if (response.status === 401) {
-          throw new Error('Сессия истекла. Войдите в аккаунт заново.')
-        }
-        throw new Error('Не удалось загрузить очередь черновиков.')
-      }
-      setDrafts(data.drafts)
+      setDrafts(await fetchDrafts())
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Не удалось загрузить очередь.')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [fetchDrafts])
 
   useEffect(() => {
-    void loadDrafts()
-  }, [loadDrafts])
+    let active = true
+    void fetchDrafts()
+      .then(data => {
+        if (active) setDrafts(data)
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Не удалось загрузить очередь.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [fetchDrafts])
 
   async function approve(draft: Draft) {
     const confirmed = window.confirm(
