@@ -1046,3 +1046,8 @@ Bearer-аутентификацию, строгую проверку черно�
 - Секреты не создавались и не добавлялись в GitHub/Layero; реальные запросы к Telegram/VK не выполнялись.
 - Production Supabase, DB schema, RLS, Storage и production data не менялись.
 - PR #126 остаётся stacked поверх PR #125 и не слит.
+
+**CI PR #126**
+- GitHub Actions SMM scripts and draft ingress check — [run #19: success](https://github.com/FedorKulikov/book-blog/actions/runs/47193445336).
+- Успешно прошли node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build с placeholder Supabase env.
+- Проверены только код и сборка. Схема Supabase не менялась; миграции/RPC не применялись.
