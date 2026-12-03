@@ -106,8 +106,14 @@ function requireUuid(value: unknown, code: string): string {
 function requireUtcDate(value: unknown): string {
   if (
     typeof value !== 'string' ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) ||
-    !Number.isFinite(Date.parse(value))
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
+  ) {
+    throw new RequestError(422, 'invalid_scheduled_at')
+  }
+  const parsed = new Date(value)
+  if (
+    !Number.isFinite(parsed.getTime()) ||
+    parsed.toISOString().slice(0, 19) !== value.slice(0, 19)
   ) {
     throw new RequestError(422, 'invalid_scheduled_at')
   }
@@ -233,6 +239,7 @@ function validatePayload(
     }
     const chatId = addressee.chat_id
     const allowedId = configuredTargetId(config.telegramChatId, 'telegram_target_not_configured')
+    if (allowedId >= 0) throw new RequestError(503, 'telegram_target_not_configured')
     if (typeof chatId !== 'number' || !Number.isSafeInteger(chatId) || chatId !== allowedId) {
       throw new RequestError(422, 'telegram_target_not_allowed')
     }
@@ -250,6 +257,7 @@ function validatePayload(
     }
     const groupId = addressee.group_id
     const allowedId = configuredTargetId(config.vkGroupId, 'vk_target_not_configured')
+    if (allowedId <= 0) throw new RequestError(503, 'vk_target_not_configured')
     if (typeof groupId !== 'number' || !Number.isSafeInteger(groupId) || groupId !== allowedId) {
       throw new RequestError(422, 'vk_target_not_allowed')
     }
