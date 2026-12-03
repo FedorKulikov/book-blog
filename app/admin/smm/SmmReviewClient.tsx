@@ -91,7 +91,7 @@ export default function SmmReviewClient() {
   async function approve(draft: Draft) {
     const confirmed = window.confirm(
       'Одобрить эту публикацию для ' + platformLabel(draft.platform) +
-      ' и передать её в очередь по расписанию?\\n\\n' +
+      ' и передать её в очередь по расписанию?\n\n' +
       'После одобрения изменение текста потребует нового черновика и повторного одобрения.',
     )
     if (!confirmed) return
