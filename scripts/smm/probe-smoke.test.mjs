@@ -8,6 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const telegramScript = path.join(here, 'probe-telegram.mjs')
 const vkScript = path.join(here, 'probe-vk.mjs')
 
+// Every outbound request is intercepted; unknown endpoints throw to keep tests offline.
 const mockFetch = [
   "const scenario = process.env.MOCK_SCENARIO || 'success'",
   'globalThis.fetch = async (input, init = {}) => {',
