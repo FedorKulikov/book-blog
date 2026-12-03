@@ -143,7 +143,7 @@ create table if not exists public.smm_posts (
   approved_at timestamptz,
   retry_authorized_by uuid references auth.users(id) on delete set null,
   retry_authorized_at timestamptz,
-  idempotency_key text not null unique,
+  idempotency_key text not null,
   run_id text,
   claimed_at timestamptz,
   lease_expires_at timestamptz,
@@ -203,6 +203,8 @@ create table if not exists public.smm_posts (
     check (status <> 'sending' or sending_started_at is not null),
   constraint smm_posts_published_receipt_check
     check (status <> 'published' or external_id is not null),
+  constraint smm_posts_idempotency_key_unique
+    unique (idempotency_key),
   constraint smm_posts_material_platform_unique
     unique (material_id, platform),
   constraint smm_posts_platform_payload_hash_unique
@@ -280,6 +282,16 @@ begin
     alter table public.smm_posts
       add constraint smm_posts_idempotency_key_format_check
       check (idempotency_key ~ '^[a-f0-9]{64}$');
+  end if;
+
+  if not exists (
+    select 1 from pg_catalog.pg_constraint
+     where conrelid = 'public.smm_posts'::regclass
+       and conname = 'smm_posts_idempotency_key_unique'
+  ) then
+    alter table public.smm_posts
+      add constraint smm_posts_idempotency_key_unique
+      unique (idempotency_key);
   end if;
 
   if not exists (
