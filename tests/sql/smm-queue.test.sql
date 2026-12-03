@@ -211,6 +211,7 @@ begin
      where schemaname = 'storage'
        and tablename = 'objects'
        and policyname = 'smm_owner_all'
+       and permissive = 'PERMISSIVE'
        and cmd = 'ALL'
        and 'authenticated' = any(roles)
        and qual like '%bucket_id%'
@@ -218,6 +219,23 @@ begin
        and with_check like '%smm_is_current_user_admin%'
   ) then
     raise exception 'owner-only Storage policy for bucket smm is missing';
+  end if;
+
+  if not exists (
+    select 1
+      from pg_catalog.pg_policies
+     where schemaname = 'storage'
+       and tablename = 'objects'
+       and policyname = 'smm_owner_restrictive'
+       and permissive = 'RESTRICTIVE'
+       and cmd = 'ALL'
+       and 'public' = any(roles)
+       and qual like '%bucket_id%'
+       and qual like '%smm%'
+       and with_check like '%bucket_id%'
+       and with_check like '%smm%'
+  ) then
+    raise exception 'restrictive Storage guard for bucket smm is missing';
   end if;
 
   if has_function_privilege('anon', 'public.smm_is_current_user_admin()'::regprocedure, 'EXECUTE')
