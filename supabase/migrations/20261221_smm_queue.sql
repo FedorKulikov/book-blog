@@ -54,7 +54,7 @@ $role_membership$;
 
 create schema if not exists private;
 
-revoke all on schema private from public, anon, authenticated, service_role, smm_internal;
+revoke all on schema private from smm_internal;
 revoke all on schema public from smm_internal;
 revoke all on schema auth from smm_internal;
 grant usage on schema private to smm_internal;
@@ -1685,9 +1685,7 @@ grant execute on function public.smm_mark_unknown(uuid, text, text)
 
 insert into storage.buckets (id, name, public)
 values ('smm', 'smm', false)
-on conflict (id) do update
-  set name = excluded.name,
-      public = false;
+on conflict (id) do nothing;
 
 alter table storage.objects enable row level security;
 
