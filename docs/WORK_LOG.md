@@ -1213,7 +1213,7 @@ payload публикации, корректно описать Supabase keys/RL
 - Добавлен probe-smoke.test.mjs: восемь offline-сценариев с мокированным fetch, без сетевого доступа и credentials. Workflow smm-scripts-check.yml выполняет node --check для всех SMM .mjs и запускает offline smoke tests.
 
 **Проверка и ограничения**
-- Результаты CI будут записаны после завершения GitHub Actions на обновлённом PR #125.
+- GitHub Actions SMM scripts check — success, PR run #12: https://github.com/FedorKulikov/book-blog/actions/runs/47191044694. `node --check` прошёл для `probe-smoke.test.mjs`, `probe-telegram.mjs`, `probe-vk.mjs`; offline `node --test` — 8 passed, 0 failed.
 - В рамках этой работы токены не запрашивались; внешние Telegram/VK API не вызывались; публикаций и изменений данных не было.
 - Supabase migrations, tables, grants, RLS, production data и secrets не менялись.
 - PR #125 оставлен открытым и не слит.
