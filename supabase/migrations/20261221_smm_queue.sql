@@ -735,9 +735,12 @@ begin
   select post.platform, post.material_id
     into v_platform, v_material_id
     from public.smm_posts as post
+    join public.smm_materials as material
+      on material.id = post.material_id
+     and material.status = 'draft'
    where post.id = p_post_id
      and post.status = 'draft'
-   for update;
+   for update of post;
 
   if not found then
     raise exception 'SMM draft is missing or no longer editable'
