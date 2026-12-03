@@ -30,7 +30,7 @@ GitHub Actions: [SMM scripts check — PR run #12](https://github.com/FedorKulik
 
 | Проверка | Результат |
 |---|---|
-| node --check для обоих скриптов | ожидает CI PR #125 |
+| node --check для всех трёх `.mjs`-файлов | success — PR run #12 |
 | Offline smoke tests | success — 8 passed, 0 failed; PR run #12 |
 | Реальные API-запросы | не выполнялись |
 
