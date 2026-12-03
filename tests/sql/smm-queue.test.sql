@@ -193,7 +193,7 @@ begin
   if exists (
     select 1
       from pg_catalog.pg_roles as role
-     where role.rolname = 'smm_internal'
+     where smm_role.rolname = 'smm_internal'
        and (
          role.rolsuper
          or role.rolcreatedb
@@ -211,12 +211,12 @@ begin
     select 1
       from pg_catalog.pg_auth_members as membership
      where membership.member = (
-       select role.oid from pg_catalog.pg_authid as role
-        where role.rolname = 'smm_internal'
+       select smm_role.oid from pg_catalog.pg_authid as smm_role
+        where smm_role.rolname = 'smm_internal'
      )
         or membership.roleid = (
-       select role.oid from pg_catalog.pg_authid as role
-        where role.rolname = 'smm_internal'
+       select smm_role.oid from pg_catalog.pg_authid as smm_role
+        where smm_role.rolname = 'smm_internal'
      )
   ) then
     raise exception 'smm_internal must not have role memberships or members';
@@ -556,7 +556,7 @@ begin
    order by started_at desc, id desc
    limit 1;
 
-  if v_status <> 'unknown' or v_audit_run_id <> 'smm-expired-sending-run' then
+  if v_status is distinct from 'unknown' or v_audit_run_id is distinct from 'smm-expired-sending-run' then
     raise exception 'expired sending must be unknown with the original run_id in audit';
   end if;
 end;
@@ -632,9 +632,9 @@ begin
    order by started_at desc, id desc
    limit 1;
 
-  if v_status <> 'approved'
+  if v_status is distinct from 'approved'
      or v_live_run_id is not null
-     or v_audit_run_id <> 'smm-expired-claimed-run' then
+     or v_audit_run_id is distinct from 'smm-expired-claimed-run' then
     raise exception 'expired claimed post must return to approved and preserve its original run_id in audit';
   end if;
 end;
