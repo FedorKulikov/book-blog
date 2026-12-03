@@ -193,19 +193,28 @@ begin
 
   if exists (
     select 1
-      from pg_catalog.pg_roles as role
+      from pg_catalog.pg_roles as smm_role
      where smm_role.rolname = 'smm_internal'
        and (
-         role.rolsuper
-         or role.rolcreatedb
-         or role.rolcreaterole
-         or role.rolcanlogin
-         or role.rolinherit
-         or role.rolreplication
-         or role.rolbypassrls
+         smm_role.rolsuper
+         or smm_role.rolcreatedb
+         or smm_role.rolcreaterole
+         or smm_role.rolcanlogin
+         or smm_role.rolinherit
+         or smm_role.rolreplication
+         or smm_role.rolbypassrls
        )
   ) then
     raise exception 'smm_internal role has excessive role attributes';
+  end if;
+
+  if pg_catalog.shobj_description(
+       (select internal_role.oid
+          from pg_catalog.pg_authid as internal_role
+         where internal_role.rolname = 'smm_internal'),
+       'pg_authid'
+     ) is distinct from 'Managed by supabase/migrations/20261221_smm_queue.sql' then
+    raise exception 'smm_internal ownership marker is missing';
   end if;
 
   if exists (
