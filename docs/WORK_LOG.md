@@ -1187,3 +1187,11 @@ payload публикации, корректно описать Supabase keys/RL
 - Supabase SQL/DDL/RLS не выполнялись; роль и функции не создавались; API-токены
   не запрашивались; внешние API-пробы и тестовые публикации не запускались.
 - PR #124 остаётся открытым и не слитым.
+
+
+**Итог CI на актуальном HEAD `5ef0e91bed3daaca06a5fdc31e1d9fdd3118db1f`**
+- Web quality checks: success — https://github.com/FedorKulikov/book-blog/actions/runs/47186081388
+- Guest UX audit: success — https://github.com/FedorKulikov/book-blog/actions/runs/47186080952
+- В Web quality прошли actionlint, TypeScript, ESLint, production build, три существующих migration-check на PostgreSQL 17 и Supabase Auth + Storage integration.
+- SMM scripts check не запускался на PR #124 намеренно: trigger ограничен изменениями `scripts/smm/**`, а сами скрипты входят в PR #125. После обновления PR #125 его базовая ветка уже будет содержать workflow; тогда проверка должна исполнить `node --check` для двух файлов.
+- PR #124 открыт, не слит, `mergeable=true`. SMM-миграций и проверок SMM-БД эти CI jobs не выполняли.
