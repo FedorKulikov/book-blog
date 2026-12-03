@@ -177,6 +177,47 @@ begin
     raise exception '% SMM functions are missing SECURITY DEFINER/fixed search_path', v_function_count;
   end if;
 
+  if exists (
+    select 1
+      from pg_catalog.pg_roles as role
+     where role.rolname = 'smm_internal'
+       and (
+         role.rolsuper
+         or role.rolcreatedb
+         or role.rolcreaterole
+         or role.rolcanlogin
+         or role.rolinherit
+         or role.rolreplication
+         or role.rolbypassrls
+       )
+  ) then
+    raise exception 'smm_internal role has excessive role attributes';
+  end if;
+
+  if exists (
+    select 1
+      from pg_catalog.pg_auth_members as membership
+     where membership.member = pg_catalog.to_regrole('smm_internal')
+        or membership.roleid = pg_catalog.to_regrole('smm_internal')
+  ) then
+    raise exception 'smm_internal must not have role memberships or members';
+  end if;
+
+  if not has_table_privilege('smm_internal', 'public.smm_materials', 'SELECT')
+     or not has_table_privilege('smm_internal', 'public.smm_materials', 'INSERT')
+     or not has_table_privilege('smm_internal', 'public.smm_materials', 'UPDATE')
+     or has_table_privilege('smm_internal', 'public.smm_materials', 'DELETE')
+     or not has_table_privilege('smm_internal', 'public.smm_posts', 'INSERT')
+     or not has_table_privilege('smm_internal', 'public.smm_posts', 'UPDATE')
+     or has_table_privilege('smm_internal', 'public.smm_posts', 'DELETE')
+     or not has_table_privilege('smm_internal', 'public.smm_attempts', 'DELETE')
+     or has_table_privilege('smm_internal', 'public.smm_attempts', 'UPDATE')
+     or not has_table_privilege('smm_internal', 'public.smm_receipts', 'INSERT')
+     or has_table_privilege('smm_internal', 'public.smm_receipts', 'UPDATE')
+     or has_table_privilege('smm_internal', 'public.smm_receipts', 'DELETE') then
+    raise exception 'smm_internal direct table grants exceed the narrow DML matrix';
+  end if;
+
   if has_function_privilege('anon', 'public.smm_approve_post(uuid)'::regprocedure, 'EXECUTE')
      or has_function_privilege('service_role', 'public.smm_approve_post(uuid)'::regprocedure, 'EXECUTE')
      or not has_function_privilege('authenticated', 'public.smm_approve_post(uuid)'::regprocedure, 'EXECUTE') then
@@ -193,6 +234,13 @@ begin
      or has_function_privilege('authenticated', 'public.smm_claim_post(text,text,integer)'::regprocedure, 'EXECUTE')
      or not has_function_privilege('service_role', 'public.smm_claim_post(text,text,integer)'::regprocedure, 'EXECUTE') then
     raise exception 'publisher claim EXECUTE grant is not service_role-only';
+  end if;
+
+  if has_function_privilege('anon', 'private.smm_is_admin(uuid)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('authenticated', 'private.smm_is_admin(uuid)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('service_role', 'private.smm_is_admin(uuid)'::regprocedure, 'EXECUTE')
+     or not has_function_privilege('smm_internal', 'private.smm_is_admin(uuid)'::regprocedure, 'EXECUTE') then
+    raise exception 'private owner-role predicate must be callable only by smm_internal';
   end if;
 
   if not exists (
