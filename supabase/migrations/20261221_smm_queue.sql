@@ -18,13 +18,25 @@ begin;
 -- ---------------------------------------------------------------------------
 
 do $role$
+declare
+  v_role_oid oid;
+  v_role_comment text;
 begin
-  if not exists (
-    select 1
-      from pg_catalog.pg_roles
-     where rolname = 'smm_internal'
-  ) then
+  select internal_role.oid,
+         pg_catalog.shobj_description(internal_role.oid, 'pg_authid')
+    into v_role_oid, v_role_comment
+    from pg_catalog.pg_authid as internal_role
+   where internal_role.rolname = 'smm_internal';
+
+  if v_role_oid is null then
     execute 'create role smm_internal nologin noinherit nobypassrls';
+    select internal_role.oid
+      into v_role_oid
+      from pg_catalog.pg_authid as internal_role
+     where internal_role.rolname = 'smm_internal';
+    execute 'comment on role smm_internal is ''Managed by supabase/migrations/20261221_smm_queue.sql''';
+  elsif v_role_comment is distinct from 'Managed by supabase/migrations/20261221_smm_queue.sql' then
+    raise exception 'Role smm_internal already exists and is not owned by this migration';
   end if;
 end;
 $role$;
@@ -1831,6 +1843,15 @@ begin
 
   if v_smm_internal_count <> 1 then
     raise exception 'smm_internal must be non-login, non-inheriting, non-privileged and NOBYPASSRLS';
+  end if;
+
+  if pg_catalog.shobj_description(
+       (select internal_role.oid
+          from pg_catalog.pg_authid as internal_role
+         where internal_role.rolname = 'smm_internal'),
+       'pg_authid'
+     ) is distinct from 'Managed by supabase/migrations/20261221_smm_queue.sql' then
+    raise exception 'smm_internal ownership marker is missing';
   end if;
 
   if has_table_privilege('service_role', 'public.smm_materials', 'SELECT')
