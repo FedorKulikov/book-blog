@@ -7,7 +7,6 @@ on:
       - 'app/api/smm/**'
       - 'app/admin/smm/**'
       - 'app/admin/AdminClient.tsx'
-      - '.github/workflows/smm-telegram-publish.yml'
       - 'lib/smm/**'
       - 'lib/supabase/smm-admin.ts'
       - 'tests/smm-draft-ingress.test.ts'
