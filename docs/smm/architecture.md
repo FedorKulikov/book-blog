@@ -307,13 +307,13 @@ RLS-политика чтения использует существующую 
 | smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения; вернуть тот же UUID |
 | smm_list_owner_drafts() | authenticated | только owner/admin: вернуть максимум 100 черновиков для интерфейса проверки; не принимать user_id |
 | smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
-| smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить не более одной одобренной и наступившей публикации; вернуть канонический payload, hash и lease metadata |
-| smm_release_claim(post_id, run_id) | service_role | вернуть только свой post из claimed в approved до начала отправки; очистить lease; не менять sending |
+| smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно вернуть SETOF (0 или 1 row) с id, run_id, status, platform, scheduled_at, payload_canonical, payload_hash для одной одобренной и наступившей публикации |
+| smm_release_claim(post_id, run_id) | service_role | только для совпавшего lease и status=claimed: вернуть post в approved, очистить lease, вернуть boolean; sending не менять |
 | smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease; вернуть boolean |
-| smm_finish_published(...) | service_role | записать внешний ID, ссылку и успешный результат |
-| smm_finish_failed(..., known_unsent) | service_role | failed только при доказанном отсутствии публикации |
-| smm_mark_unknown(...) | service_role | отметить неопределённый результат запроса |
-| smm_recover_expired_leases() | service_role | восстановить просроченные claimed и пометить просроченные sending как unknown |
+| smm_finish_published(post_id, run_id, external_id, external_url, response_hash) | service_role | записать внешний ID, ссылку и безопасный hash receipt; вернуть boolean |
+| smm_finish_failed(post_id, run_id, error_code, known_unsent) | service_role | failed только если known_unsent=true и запрос заведомо не мог быть отправлен; вернуть boolean |
+| smm_mark_unknown(post_id, run_id, reason) | service_role | отметить sending как unknown при неоднозначном внешнем результате; вернуть boolean |
+| smm_recover_expired_leases() | service_role | expired claimed → approved; expired sending → unknown; вернуть количество обработанных leases |
 | smm_resolve_unknown_published(...) | authenticated | владелец подтверждает найденную публикацию |
 | smm_authorize_retry(post_id) | authenticated | владелец явно разрешает повтор при доказанном отсутствии публикации |
 | smm_resolve_unknown_cancelled(post_id) | authenticated | владелец отменяет неопределённую публикацию |
