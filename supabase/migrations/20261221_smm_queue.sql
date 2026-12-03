@@ -344,59 +344,70 @@ alter table public.smm_posts enable row level security;
 alter table public.smm_attempts enable row level security;
 alter table public.smm_receipts enable row level security;
 
--- A SECURITY DEFINER function owned by smm_internal is still subject to RLS:
--- this role is deliberately not a table owner and has no BYPASSRLS attribute.
+-- Exactly one RLS policy per SMM table combines two narrow paths:
+-- 1) smm_internal may perform only the DML granted below;
+-- 2) authenticated may SELECT only when the current user's protected role is admin.
+-- WITH CHECK prevents authenticated inserts/updates even if a future table grant
+-- is accidentally widened. The table ACL remains the primary DML boundary.
 drop policy if exists smm_materials_internal_all on public.smm_materials;
-create policy smm_materials_internal_all
+drop policy if exists smm_materials_owner_select on public.smm_materials;
+drop policy if exists smm_materials_owner_and_internal on public.smm_materials;
+create policy smm_materials_owner_and_internal
   on public.smm_materials
-  for all to smm_internal
-  using (true)
-  with check (true);
+  for all to smm_internal, authenticated
+  using (
+    case
+      when current_user = 'smm_internal' then true
+      when current_user = 'authenticated' then public.smm_is_current_user_admin()
+      else false
+    end
+  )
+  with check (current_user = 'smm_internal');
 
 drop policy if exists smm_posts_internal_all on public.smm_posts;
-create policy smm_posts_internal_all
+drop policy if exists smm_posts_owner_select on public.smm_posts;
+drop policy if exists smm_posts_owner_and_internal on public.smm_posts;
+create policy smm_posts_owner_and_internal
   on public.smm_posts
-  for all to smm_internal
-  using (true)
-  with check (true);
+  for all to smm_internal, authenticated
+  using (
+    case
+      when current_user = 'smm_internal' then true
+      when current_user = 'authenticated' then public.smm_is_current_user_admin()
+      else false
+    end
+  )
+  with check (current_user = 'smm_internal');
 
 drop policy if exists smm_attempts_internal_all on public.smm_attempts;
-create policy smm_attempts_internal_all
+drop policy if exists smm_attempts_owner_select on public.smm_attempts;
+drop policy if exists smm_attempts_owner_and_internal on public.smm_attempts;
+create policy smm_attempts_owner_and_internal
   on public.smm_attempts
-  for all to smm_internal
-  using (true)
-  with check (true);
+  for all to smm_internal, authenticated
+  using (
+    case
+      when current_user = 'smm_internal' then true
+      when current_user = 'authenticated' then public.smm_is_current_user_admin()
+      else false
+    end
+  )
+  with check (current_user = 'smm_internal');
 
 drop policy if exists smm_receipts_internal_all on public.smm_receipts;
-create policy smm_receipts_internal_all
-  on public.smm_receipts
-  for all to smm_internal
-  using (true)
-  with check (true);
-
-drop policy if exists smm_materials_owner_select on public.smm_materials;
-create policy smm_materials_owner_select
-  on public.smm_materials
-  for select to authenticated
-  using (public.smm_is_current_user_admin());
-
-drop policy if exists smm_posts_owner_select on public.smm_posts;
-create policy smm_posts_owner_select
-  on public.smm_posts
-  for select to authenticated
-  using (public.smm_is_current_user_admin());
-
-drop policy if exists smm_attempts_owner_select on public.smm_attempts;
-create policy smm_attempts_owner_select
-  on public.smm_attempts
-  for select to authenticated
-  using (public.smm_is_current_user_admin());
-
 drop policy if exists smm_receipts_owner_select on public.smm_receipts;
-create policy smm_receipts_owner_select
+drop policy if exists smm_receipts_owner_and_internal on public.smm_receipts;
+create policy smm_receipts_owner_and_internal
   on public.smm_receipts
-  for select to authenticated
-  using (public.smm_is_current_user_admin());
+  for all to smm_internal, authenticated
+  using (
+    case
+      when current_user = 'smm_internal' then true
+      when current_user = 'authenticated' then public.smm_is_current_user_admin()
+      else false
+    end
+  )
+  with check (current_user = 'smm_internal');
 
 revoke all privileges on table public.smm_materials
   from public, anon, authenticated, service_role;
