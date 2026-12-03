@@ -1664,6 +1664,39 @@ create policy smm_owner_all
     and public.smm_is_current_user_admin()
   );
 
+-- A restrictive guard ensures that an older broad/permissive Storage policy
+-- cannot accidentally expose the newly-created private bucket. It leaves all
+-- other buckets unchanged and uses auth.uid() + the protected profiles.role.
+drop policy if exists smm_owner_restrictive on storage.objects;
+create policy smm_owner_restrictive
+  on storage.objects
+  as restrictive
+  for all to public
+  using (
+    bucket_id <> 'smm'
+    or (
+      (select auth.uid()) is not null
+      and exists (
+        select 1
+          from public.profiles as profile
+         where profile.id = (select auth.uid())
+           and profile.role = 'admin'
+      )
+    )
+  )
+  with check (
+    bucket_id <> 'smm'
+    or (
+      (select auth.uid()) is not null
+      and exists (
+        select 1
+          from public.profiles as profile
+         where profile.id = (select auth.uid())
+           and profile.role = 'admin'
+      )
+    )
+  );
+
 -- ---------------------------------------------------------------------------
 -- 11. Post-DDL assertions: fail the migration if its security contract is off
 -- ---------------------------------------------------------------------------
