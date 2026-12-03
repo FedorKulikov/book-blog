@@ -71,6 +71,9 @@ jobs:
       - name: Offline SMM draft ingress tests
         run: npm run test:smm-draft-ingress
 
+      - name: Offline Telegram publisher tests
+        run: node --test scripts/smm/probe-smoke.test.mjs scripts/smm/publish-telegram.test.mjs
+
       - name: Offline SMM owner review tests
         run: npm run test:smm-owner-review
 
