@@ -197,8 +197,12 @@ begin
   if exists (
     select 1
       from pg_catalog.pg_auth_members as membership
-     where membership.member = pg_catalog.to_regrole('smm_internal')
-        or membership.roleid = pg_catalog.to_regrole('smm_internal')
+      join pg_catalog.pg_roles as member_role
+        on member_role.oid = membership.member
+      join pg_catalog.pg_roles as granted_role
+        on granted_role.oid = membership.roleid
+     where member_role.rolname = 'smm_internal'
+        or granted_role.rolname = 'smm_internal'
   ) then
     raise exception 'smm_internal must not have role memberships or members';
   end if;
