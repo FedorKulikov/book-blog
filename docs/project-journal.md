@@ -1051,3 +1051,24 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [run #19: success](https://github.com/FedorKulikov/book-blog/actions/runs/47193445336).
 - Успешно прошли node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build с placeholder Supabase env.
 - Проверены только код и сборка. Схема Supabase не менялась; миграции/RPC не применялись.
+
+## 2026-12-03 — SMM PR-4: очередь черновиков и экран одобрения владельцем
+
+**Задача**
+Добавить владелецкий интерфейс и серверные границы: владелец видит подготовленные
+варианты по каждой площадке и может явно одобрить только одну конкретную публикацию.
+
+**Сделано**
+- GET /api/smm/review: использует пользовательскую Supabase session, вызывает только smm_list_owner_drafts без user_id и отдаёт ограниченный предпросмотр текста/даты/площадки. Storage paths, media hashes и canonical payload не выходят в браузер.
+- POST /api/smm/approve: принимает только postId, подтверждает session через auth.getUser и вызывает smm_approve_post только с p_post_id. Роль владельца повторно проверяется внутри БД; route не принимает user_id/approved_by/payload.
+- Страница /admin/smm доступна только профилю role=admin; модератор не считается владельцем SMM.
+- Экран показывает каждую платформу отдельной карточкой, требует явного отдельного действия для каждого поста, не имеет группового одобрения. После успеха карточка исчезает из черновиков.
+- API проверяет UUID, JSON shape, UTC время, canonical string и SHA-256, ограничивает тело approval request 4 KiB и не возвращает storage metadata.
+- Добавлены offline-тесты списка, авторизации, валидации payload/hash, одобрения, отказа для stale draft и лимита тела.
+- Обновлены SMM workflow, ссылка из админ-панели, docs/smm/architecture.md и оба журнала.
+
+**Границы**
+- Ожидаемые RPC smm_list_owner_drafts() и smm_approve_post(uuid) пока не созданы. До появления миграции экран честно показывает недоступность очереди; он не трактует ошибку как пустой список.
+- БД, RLS, Storage и production data не менялись; миграции не создавались/не применялись; секреты не создавались.
+- Секреты, реальные API-запросы и публикации не использовались.
+- PR #127 остаётся stacked поверх PR #126 и не слит.
