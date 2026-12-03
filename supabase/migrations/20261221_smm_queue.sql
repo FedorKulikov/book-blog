@@ -1802,6 +1802,21 @@ begin
     raise exception 'Expected exactly one combined owner/internal policy per SMM table, found %', v_owner_policy_count;
   end if;
 
+  if exists (
+    select 1
+      from pg_catalog.pg_policies
+     where schemaname = 'public'
+       and tablename in ('smm_materials', 'smm_posts', 'smm_attempts', 'smm_receipts')
+       and policyname not in (
+         'smm_materials_owner_and_internal',
+         'smm_posts_owner_and_internal',
+         'smm_attempts_owner_and_internal',
+         'smm_receipts_owner_and_internal'
+       )
+  ) then
+    raise exception 'Unexpected additional policy exists on an SMM table';
+  end if;
+
   select pg_catalog.count(*)::integer
     into v_smm_internal_count
     from pg_catalog.pg_roles
