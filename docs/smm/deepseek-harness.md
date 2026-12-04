@@ -78,3 +78,52 @@ Skill даёт рабочие инструкции, но не создаёт в�
 - https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md
 
 Не меняй профиль, не устанавливай/не включай плагины и не меняй глобальные настройки DSH без отдельного разрешения владельца.
+
+## 7. Многоагентный аудит и workflow
+
+Для первого аудита добавлены:
+- .dsh/skills/book-blog-marketing/references/first-run-audit.md — готовые инструкции
+  и JS script для разделения исследования между четырьмя subagents;
+- docs/smm/first-marketing-sprint.md — первый органический контентный пилот
+  с датами, ссылками и неотправленными черновиками.
+
+Аудит использует четыре независимых направления: продукт/путь читателя,
+SEO/Search Console, русскоязычный рынок и редакционный каталог. Главный агент
+объединяет результаты и проверяет противоречия. Все дочерние задачи read-only.
+
+### Необязательные компоненты DSH Workflow
+
+Для запуска приложенного workflow в профиле могут потребоваться следующие пакеты
+(проверяй точные имена и совместимость со своей установленной версией DSH):
+
+| Компонент | Назначение |
+|---|---|
+| @deepseek-ai/dsh-subagent | Общий сервис управления дочерними агентами |
+| @deepseek-ai/dsh-subagent-spawn-in-process | Локальный in-process provider для subagents |
+| @deepseek-ai/dsh-workflow | Workflow orchestration service |
+| @deepseek-ai/dsh-workflow-ptc | Выполняет workflow script в Node PTC runtime |
+| @deepseek-ai/dsh-tool-workflow | Показывает модели инструмент workflow |
+
+Это не самодостаточный список зависимостей для произвольного профиля. Workflow PTC
+также использует Node PTC runtime, sandbox и sandbox policy, filesystem/working
+directory и другие сервисы композиции. Сверяй текущие upstream README перед изменением
+профиля.
+
+### Ограничения workflow
+
+- Скрипт — обычное тело JavaScript с top-level await, завершающееся return значения.
+  meta передаётся отдельно как JSON; не помещай export const meta внутрь script.
+- parallel() подходит для четырёх независимых направлений аудита; agent() создаёт
+  child-run. Результат обычного child failure может быть null, это нужно обработать.
+- По умолчанию используй foreground. Не включай run_in_background для этого аудита.
+- Workflow не является сохранённым расписанием и сам по себе не умеет продолжать
+  прерванное исследование после перезапуска.
+- Если workflow tool или subagent provider отсутствует, выполняй четыре направления
+  последовательно. Не редактируй DSH profile автоматически.
+- Не делегируй дочерним агентам credentials и не давай им write-задачи.
+
+Официальные upstream-ориентиры:
+- https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md
+- https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/workflow/tool-workflow/README.md
+- https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/workflow/workflow-ptc/README.md
+
