@@ -1737,24 +1737,14 @@ create policy smm_owner_restrictive
     case
       when bucket_id <> 'smm' then true
       when (select auth.uid()) is null then false
-      else exists (
-        select 1
-          from public.profiles as profile
-         where profile.id = (select auth.uid())
-           and profile.role = 'admin'
-      )
+      else public.smm_is_current_user_admin()
     end
   )
   with check (
     case
       when bucket_id <> 'smm' then true
       when (select auth.uid()) is null then false
-      else exists (
-        select 1
-          from public.profiles as profile
-         where profile.id = (select auth.uid())
-           and profile.role = 'admin'
-      )
+      else public.smm_is_current_user_admin()
     end
   );
 
