@@ -1322,3 +1322,26 @@ Bearer-аутентификацию, строгую проверку черно�
 - node --check прошёл для всех SMM .mjs; Telegram/probe offline tests — 25 passed, ingress tests — 10 passed, owner review tests — 12 passed.
 - TypeScript, ESLint и production build завершились success. ESLint оставил один warning о неиспользуемом index в owner-review UI из родительского PR #127; ошибок нет.
 - Проверены только CI и offline mocks. Внешние Telegram/VK API не вызывались.
+
+## 2026-12-04 — исправление Storage bucket в Telegram runner
+
+**Что требовалось**
+Согласовать Telegram runner из PR #128 с приватным Storage bucket, который создаётся подготовленной миграцией SMM в PR #129. В runner было указано имя `smm-media`, а миграция создаёт `smm`; при таком расхождении публикация изображения завершилась бы ошибкой загрузки.
+
+**Что сделано**
+- В `scripts/smm/publish-telegram.mjs` имя bucket изменено на `smm`.
+- В `scripts/smm/publish-telegram.test.mjs` успешный сценарий загрузки изображения теперь проверяет точные аргументы Storage: bucket `smm` и ожидаемый путь `smm/winter.png`.
+- В `docs/smm/architecture.md` уточнено, что runner читает изображение из приватного bucket `smm`, создаваемого миграцией.
+- Запись добавлена в оба журнала проекта.
+
+**Как сделано**
+Изменения внесены непосредственно в ветку `smm/pr5-telegram-runner` PR #128 отдельными коммитами. Никакие адреса каналов, токены, secrets, workflow-настройки или параметры включения публикации не менялись.
+
+**Проверки**
+Добавлена регрессионная проверка точного имени bucket и пути. На момент этой записи CI для нового HEAD ещё не завершён; локальный `node --test` в этом ходе не запускался. Реальные Storage, Telegram API и публикации не вызывались.
+
+**Что не получилось / осталось**
+Миграция PR #129 не применена, поэтому физическое наличие bucket `smm` в Production не подтверждено и runner по-прежнему не готов к реальной публикации. До отдельного решения владельца не включать `SMM_TELEGRAM_PUBLISH_ENABLED` и не создавать публикационные secrets.
+
+**Публикация**
+Только ветка PR #128. `main`, Production DB, Storage и реальные публикации не менялись.
