@@ -50,6 +50,6 @@ switch (command) {
         'node owner.mjs resolve-absent <draftId>',
         'node owner.mjs journal [n]',
       ],
-      note: 'Публикация включается отдельно: SOCIAL_ENABLE_PUBLISH_TOOL=true и SOCIAL_PUBLISH_ENABLED=true в окружении MCP-сервера.',
+      note: 'Общая публикация включается через SOCIAL_ENABLE_PUBLISH_TOOL=true и SOCIAL_PUBLISH_ENABLED=true. Автопубликация без поштучного одобрения действует только для Telegram при дополнительном SOCIAL_AUTOPUBLISH_TELEGRAM=true.',
     })
 }
