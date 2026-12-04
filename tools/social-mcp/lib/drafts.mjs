@@ -52,6 +52,13 @@ export function createDraft(input = {}) {
   const text = String(input.text || '').trim()
   if (!text) throw new SocialError('text_required')
   if (text.length > 4096) throw new SocialError('text_too_long')
+  // Telegram Bot API ограничивает подпись фотографии 1024 символами.
+  // Array.from считает Unicode code points, не UTF-16 code units.
+  const hasImageInput = Boolean(String(input.imagePath ?? '').trim())
+  const captionLength = Array.from(text).length
+  if (platform === 'telegram' && hasImageInput && captionLength > 1024) {
+    throw new SocialError('telegram_caption_too_long', String(captionLength))
+  }
   const attachments = input.attachments ?? []
   if (!Array.isArray(attachments) || attachments.length > 0) throw new SocialError('attachments_not_supported_yet')
 
@@ -180,10 +187,11 @@ export async function publishDraft(id, fetchImpl) {
 
     assertVkTarget(draft.target)
     await vkAssertDomain(fetchImpl)
-    phase = 'send'
     const params = { owner_id: draft.target, from_group: 1, message: draft.text }
     if (draft.scheduledAt) params.publish_date = Math.floor(Date.parse(draft.scheduledAt) / 1000)
     if (draft.imageStoredPath) params.attachments = await vkUploadWallPhoto(draft.imageStoredPath, fetchImpl)
+    // До wall.post сетевой сбой означает failed: запись ещё не отправлялась.
+    phase = 'send'
     const result = await vk('wall.post', params, fetchImpl)
     const postId = result?.post_id ?? null
     const updated = writeDraft({ ...sending, status: 'published', externalId: postId, postUrl: postId ? `https://vk.com/wall${draft.target}_${postId}` : null, publishedAt: new Date().toISOString() })
