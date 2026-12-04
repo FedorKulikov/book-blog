@@ -10,6 +10,7 @@ on:
     paths:
       - 'scripts/smm/**'
       - 'tools/social-mcp/**'
+      - '.github/workflows/smm-scripts-check.yml'
 
 permissions:
   contents: read
@@ -28,13 +29,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Проверить синтаксис SMM-скриптов
+
+      # scripts/smm/ живёт в ветке проб (PR #125). В ветке без него шаг
+      # пропускается, а не падает: иначе workflow наказывает за структуру ветки.
+      - name: Проверить синтаксис проб scripts/smm
         run: |
           set -euo pipefail
           shopt -s nullglob
           files=(scripts/smm/*.mjs)
-          if [ ${#files[@]} -eq 0 ]; then echo "нет scripts/smm/*.mjs"; exit 1; fi
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "scripts/smm/*.mjs отсутствует в этой ветке — шаг пропущен"
+            exit 0
+          fi
           for f in "${files[@]}"; do echo "check $f"; node --check "$f"; done
+
       - name: Проверить синтаксис social-mcp
         run: |
           set -euo pipefail
@@ -42,5 +50,6 @@ jobs:
           files=(tools/social-mcp/*.mjs tools/social-mcp/lib/*.mjs)
           if [ ${#files[@]} -eq 0 ]; then echo "нет tools/social-mcp/*.mjs"; exit 1; fi
           for f in "${files[@]}"; do echo "check $f"; node --check "$f"; done
+
       - name: Тесты social-mcp без сети
         run: node --test tools/social-mcp/test/social-mcp.test.mjs
