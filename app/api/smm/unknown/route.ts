@@ -5,6 +5,7 @@ import {
   resolveSmmUnknownPost,
   type SmmUnknownOwnerClient,
   type SmmOwnerClient,
+  type SmmUnknownResolution,
 } from '@/lib/smm/owner-review'
 
 export const dynamic = 'force-dynamic'
@@ -22,7 +23,7 @@ export async function GET(): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  let input
+  let input: SmmUnknownResolution
   try {
     input = await readSmmUnknownResolutionRequest(request)
   } catch (error) {
