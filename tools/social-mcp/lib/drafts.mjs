@@ -158,12 +158,19 @@ export async function publishDraft(id, fetchImpl) {
   const draft = readDraft(id)
   if (FORBIDDEN_TO_REPEAT.has(draft.status)) throw new SocialError('publish_state_forbidden', draft.status)
 
-  const approval = approvalState(draft.id)
-  if (!approval) throw new SocialError('publish_requires_owner_approval')
-  if (approval.payloadHash !== draft.payloadHash) throw new SocialError('approval_hash_mismatch')
-  if (draft.status === 'failed' && !(Date.parse(approval.approvedAt) > Date.parse(draft.failedAt || 0))) {
-    throw new SocialError('publish_requires_fresh_approval')
+  // Автопубликация включается владельцем отдельным флагом и действует только
+  // для Telegram. VK и ручной режим по-прежнему требуют отметку владельца.
+  const autonomousTelegram = draft.platform === 'telegram'
+    && process.env.SOCIAL_AUTOPUBLISH_TELEGRAM === 'true'
+  if (!autonomousTelegram) {
+    const approval = approvalState(draft.id)
+    if (!approval) throw new SocialError('publish_requires_owner_approval')
+    if (approval.payloadHash !== draft.payloadHash) throw new SocialError('approval_hash_mismatch')
+    if (draft.status === 'failed' && !(Date.parse(approval.approvedAt) > Date.parse(draft.failedAt || 0))) {
+      throw new SocialError('publish_requires_fresh_approval')
+    }
   }
+  // Это общий сетевой выключатель: автопубликация невозможна без него.
   if (process.env.SOCIAL_PUBLISH_ENABLED !== 'true') throw new SocialError('publish_disabled')
 
   const lock = acquireLock(draft.id)
