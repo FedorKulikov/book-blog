@@ -30,7 +30,7 @@ export const BASE_TOOLS = [
   { name: 'vk_list_posts', description: 'Последние записи сообщества VK (только стена сообщества).', inputSchema: objectSchema({ count: { type: 'integer', minimum: 1, maximum: 100 } }) },
   { name: 'vk_comments', description: 'Комментарии к записи сообщества VK.', inputSchema: objectSchema({ postId: { type: 'integer' }, count: { type: 'integer', minimum: 1, maximum: 100 } }, ['postId']) },
   { name: 'vk_stats', description: 'Статистика сообщества VK (partnerStats.getGeneralStatsByPeriod).', inputSchema: objectSchema({ dateFrom: stringField('YYYY-MM-DD'), dateTo: stringField('YYYY-MM-DD') }) },
-  { name: 'draft_create', description: 'Создать черновик публикации. Публикация не выполняется.', inputSchema: objectSchema({ platform: { type: 'string', enum: ['telegram', 'vk'] }, text: stringField('Текст публикации'), imagePath: stringField('Путь к файлу, https-ссылка или file_id Telegram'), scheduledAt: stringField('ISO-дата отложенной публикации') }, ['platform', 'text']) },
+  { name: 'draft_create', description: 'Создать черновик публикации. Публикация не выполняется.', inputSchema: objectSchema({ platform: { type: 'string', enum: ['telegram', 'vk'] }, text: stringField('Текст публикации'), imagePath: stringField('Локальный файл внутри SOCIAL_MEDIA_INBOX; URL и Telegram file_id не поддерживаются. Для Telegram с изображением текст не длиннее 1024 символов'), scheduledAt: stringField('ISO-дата отложенной публикации') }, ['platform', 'text']) },
   { name: 'draft_list', description: 'Список черновиков и их статусов.', inputSchema: objectSchema({}) },
   { name: 'draft_show', description: 'Показать черновик полностью.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']) },
 ]
