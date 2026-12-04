@@ -1255,5 +1255,5 @@ Bearer-аутентификацию, строгую проверку черно�
 - docs/smm/architecture.md уточнён: файловые вложения — отдельная задача, текущий Telegram publisher их не отправляет.
 
 **Проверки и границы**
-- Изменения находятся только в существующей ветке PR #126; CI запускается на новом commit.
+- Изменения находятся только в существующей ветке PR #126. GitHub Actions run #87 завершился success: node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build прошли.
 - PR не слит; PR #124, migration #129, production, секреты и переменные не менялись. Telegram/VK API не вызывались.

@@ -1057,4 +1057,4 @@ Bearer-аутентификацию, строгую проверку черно�
 - В draft ingress закреплено единственное поддерживаемое значение attachments — пустой массив []; непустой массив возвращает 422 attachments_not_supported_yet.
 - Добавлены offline-сценарии для отказа непустого массива и успешного canonical payload с attachments: [].
 - Архитектура уточнена: файловые вложения — отдельная задача, Telegram publisher их пока не поддерживает.
-- Изменён только PR #126; без merge, production/миграций/секретов и внешних API-запросов.
+- GitHub Actions run #87 завершился success: syntax check, offline tests, TypeScript, ESLint и production build прошли. Изменён только PR #126; без merge, production/миграций/секретов и внешних API-запросов.
