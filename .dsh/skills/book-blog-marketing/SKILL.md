@@ -31,7 +31,8 @@ whenToUse: "Используй при любой задаче по маркет�
 - channel-playbook.md — адаптация для сайта, Telegram, VK, YouTube и TikTok;
 - measurement-and-experiments.md — воронка, KPI и эксперименты;
 - operating-workflow.md — пошаговые режимы и формат результатов;
-- first-run-audit.md — многоагентный первичный аудит и готовый workflow script.
+- first-run-audit.md — многоагентный первичный аудит и готовый workflow script;
+- market-observations.md — открытые исследования, соседние продукты и проверяемые гипотезы позиционирования.
 
 ## 3. Принципы работы
 
