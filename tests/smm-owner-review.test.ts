@@ -3,8 +3,12 @@ import test from 'node:test'
 import {
   approveSmmOwnerDraft,
   listSmmOwnerDrafts,
+  listSmmOwnerUnknown,
   readSmmApprovalRequest,
+  readSmmUnknownResolutionRequest,
+  resolveSmmUnknownPost,
   type SmmOwnerClient,
+  type SmmUnknownOwnerClient,
 } from '../lib/smm/owner-review'
 import { canonicalizeJson, sha256Hex } from '../lib/smm/canonical'
 
@@ -18,6 +22,10 @@ type FakeOptions = {
   rows?: unknown
   rpcError?: { code?: string } | null
   approveId?: string
+  adminStatus?: unknown
+  resolutionData?: unknown
+  unknownRows?: unknown
+  tableError?: boolean
 }
 
 function makeClient(options: FakeOptions = {}) {
@@ -37,6 +45,16 @@ function makeClient(options: FakeOptions = {}) {
       }
       if (name === 'smm_approve_post') {
         return { data: options.approveId ?? postId, error: null }
+      }
+      if (name === 'smm_is_current_user_admin') {
+        return { data: options.adminStatus ?? true, error: null }
+      }
+      if (
+        name === 'smm_resolve_unknown_published' ||
+        name === 'smm_authorize_retry' ||
+        name === 'smm_resolve_unknown_cancelled'
+      ) {
+        return { data: options.resolutionData ?? true, error: null }
       }
       throw new Error('Unexpected RPC call')
     },
@@ -170,6 +188,227 @@ test('approval request rejects non-JSON content type', async () => {
     body: postId,
   })
   await assert.rejects(() => readSmmApprovalRequest(request), { name: 'TypeError' })
+})
+
+
+function validUnknownRow() {
+  return {
+    id: postId,
+    platform: 'telegram',
+    scheduled_at: scheduledAt,
+    external_id: null,
+    post_url: null,
+    updated_at: '2026-12-10T10:01:00Z',
+    payload_canonical: '{"must":"not be selected"}',
+    payload_hash: 'c'.repeat(64),
+    last_error: 'internal_error_code',
+  }
+}
+
+function makeUnknownClient(options: FakeOptions = {}) {
+  const base = makeClient(options)
+  const tableCalls: Array<Record<string, unknown>> = []
+  const client = {
+    ...base.client,
+    from: (table: 'smm_posts') => ({
+      select: (columns: string) => ({
+        eq: (column: 'status', value: 'unknown') => ({
+          order: (orderColumn: 'updated_at', orderOptions: { ascending: boolean }) => ({
+            limit: async (count: number) => {
+              tableCalls.push({ table, columns, column, value, orderColumn, orderOptions, count })
+              if (options.tableError) return { data: null, error: { code: 'XX000' } }
+              return {
+                data: options.unknownRows === undefined ? [validUnknownRow()] : options.unknownRows,
+                error: null,
+              }
+            },
+          }),
+        }),
+      }),
+    }),
+  } as unknown as SmmUnknownOwnerClient
+  return { client, calls: base.calls, tableCalls }
+}
+
+test('unknown queue rejects anonymous sessions before RPC or table query', async () => {
+  const fake = makeUnknownClient({ user: null })
+  const response = await listSmmOwnerUnknown(fake.client)
+  assert.equal(response.status, 401)
+  assert.deepEqual(fake.calls, [])
+  assert.deepEqual(fake.tableCalls, [])
+})
+
+test('unknown queue rejects non-admin before selecting SMM rows', async () => {
+  const fake = makeUnknownClient({ adminStatus: false })
+  const response = await listSmmOwnerUnknown(fake.client)
+  assert.equal(response.status, 403)
+  assert.deepEqual(fake.calls, [{ name: 'smm_is_current_user_admin', args: undefined }])
+  assert.deepEqual(fake.tableCalls, [])
+})
+
+test('unknown queue selects a strict column allowlist and returns no payload or error internals', async () => {
+  const fake = makeUnknownClient()
+  const response = await listSmmOwnerUnknown(fake.client)
+  assert.equal(response.status, 200)
+  const data = await response.json() as { unknowns: Array<Record<string, unknown>> }
+  assert.equal(data.unknowns.length, 1)
+  assert.deepEqual(data.unknowns[0], {
+    id: postId,
+    platform: 'telegram',
+    scheduledAt,
+    externalId: null,
+    externalUrl: null,
+    updatedAt: '2026-12-10T10:01:00Z',
+  })
+  assert.equal(JSON.stringify(data).includes('must'), false)
+  assert.equal(JSON.stringify(data).includes('internal_error_code'), false)
+  assert.deepEqual(fake.tableCalls, [{
+    table: 'smm_posts',
+    columns: 'id, platform, scheduled_at, external_id, post_url, updated_at',
+    column: 'status',
+    value: 'unknown',
+    orderColumn: 'updated_at',
+    orderOptions: { ascending: false },
+    count: 100,
+  }])
+})
+
+test('unknown queue fails closed on malformed rows and database errors', async () => {
+  const malformed = makeUnknownClient({ unknownRows: [{ ...validUnknownRow(), platform: 'other' }] })
+  assert.equal((await listSmmOwnerUnknown(malformed.client)).status, 503)
+
+  const unavailable = makeUnknownClient({ tableError: true })
+  assert.equal((await listSmmOwnerUnknown(unavailable.client)).status, 503)
+})
+
+test('manual published resolution derives a receipt hash and sends no actor identity', async () => {
+  const fake = makeClient()
+  const input = {
+    action: 'published' as const,
+    postId,
+    externalId: '12345',
+    externalUrl: 'https://t.me/hleba_i_bukvy/12345',
+  }
+  const response = await resolveSmmUnknownPost(fake.client, input)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { resolved: true, status: 'published' })
+  assert.equal(fake.calls.length, 1)
+  const call = fake.calls[0]
+  assert.equal(call.name, 'smm_resolve_unknown_published')
+  assert.deepEqual(call.args, {
+    p_post_id: postId,
+    p_external_id: '12345',
+    p_external_url: 'https://t.me/hleba_i_bukvy/12345',
+    p_response_hash: sha256Hex(canonicalizeJson({
+      source: 'owner_manual_resolution',
+      post_id: postId,
+      external_id: '12345',
+      external_url: 'https://t.me/hleba_i_bukvy/12345',
+    })),
+  })
+  assert.equal(JSON.stringify(call.args).includes(adminId), false)
+})
+
+test('retry and cancel call only their dedicated owner RPCs', async () => {
+  const retry = makeClient()
+  const retryResponse = await resolveSmmUnknownPost(retry.client, { action: 'retry', postId })
+  assert.equal(retryResponse.status, 200)
+  assert.deepEqual(retry.calls, [{
+    name: 'smm_authorize_retry',
+    args: { p_post_id: postId },
+  }])
+
+  const cancel = makeClient()
+  const cancelResponse = await resolveSmmUnknownPost(cancel.client, { action: 'cancel', postId })
+  assert.equal(cancelResponse.status, 200)
+  assert.deepEqual(cancel.calls, [{
+    name: 'smm_resolve_unknown_cancelled',
+    args: { p_post_id: postId },
+  }])
+})
+
+test('unknown resolution requires a session and treats stale posts as conflicts', async () => {
+  const anonymous = makeClient({ user: null })
+  const anonymousResponse = await resolveSmmUnknownPost(
+    anonymous.client,
+    { action: 'cancel', postId },
+  )
+  assert.equal(anonymousResponse.status, 401)
+  assert.deepEqual(anonymous.calls, [])
+
+  const stale = makeClient({ resolutionData: false })
+  const staleResponse = await resolveSmmUnknownPost(
+    stale.client,
+    { action: 'cancel', postId },
+  )
+  assert.equal(staleResponse.status, 409)
+})
+
+test('unknown resolution maps owner and receipt conflicts safely', async () => {
+  const notOwner = makeClient({ rpcError: { code: '42501' } })
+  assert.equal((await resolveSmmUnknownPost(
+    notOwner.client,
+    { action: 'cancel', postId },
+  )).status, 403)
+
+  const receiptConflict = makeClient({ rpcError: { code: '23505' } })
+  assert.equal((await resolveSmmUnknownPost(
+    receiptConflict.client,
+    {
+      action: 'published',
+      postId,
+      externalId: '12345',
+      externalUrl: null,
+    },
+  )).status, 409)
+})
+
+test('unknown resolution request parser accepts only exact action-specific shapes', async () => {
+  const publishedRequest = new Request('https://bukleb.ru/api/smm/unknown', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'published',
+      postId,
+      externalId: '12345',
+      externalUrl: 'https://t.me/hleba_i_bukvy/12345',
+    }),
+  })
+  assert.deepEqual(await readSmmUnknownResolutionRequest(publishedRequest), {
+    action: 'published',
+    postId,
+    externalId: '12345',
+    externalUrl: 'https://t.me/hleba_i_bukvy/12345',
+  })
+
+  const retryRequest = new Request('https://bukleb.ru/api/smm/unknown', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'retry', postId }),
+  })
+  assert.deepEqual(await readSmmUnknownResolutionRequest(retryRequest), {
+    action: 'retry',
+    postId,
+  })
+
+  const invalidUrl = new Request('https://bukleb.ru/api/smm/unknown', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'published',
+      postId,
+      externalId: '12345',
+      externalUrl: 'http://example.com/post',
+    }),
+  })
+  await assert.rejects(() => readSmmUnknownResolutionRequest(invalidUrl))
+
+  const extraField = new Request('https://bukleb.ru/api/smm/unknown', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'retry', postId, userId: adminId }),
+  })
+  await assert.rejects(() => readSmmUnknownResolutionRequest(extraField))
 })
 
 test('authentication service failure does not become an unauthenticated success', async () => {
