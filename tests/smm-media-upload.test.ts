@@ -153,7 +153,7 @@ test('valid PNG is verified, hashed and uploaded into the private SMM bucket', a
   assert.deepEqual(calls[0]?.args, {
     p_token_hash: sha256Hex(token),
     p_window_seconds: 60,
-    p_max_requests: 30,
+    p_max_requests: 10,
   })
   assert.deepEqual(calls[1]?.args, {
     bucket: 'smm',
