@@ -1,10 +1,10 @@
-// Клиенты официальных API: только методы из белого списка, только настроенный адресат.
+// Клиенты официальных API: белые списки методов, только настроенный адресат.
 // Сверено с dev.vk.ru 4 декабря 2026:
-//  - groups.getById принимает group_ids и с версии 5.139 возвращает response.groups;
-//  - wall.get документирован для пользовательского и сервисного ключа (ключ сообщества
-//    в списке нет), поэтому чтение стены и публикация требуют пользовательского ключа;
-//  - статистика — это семейство partnerStats.*, а не метод partnerStats.
-// Токены берутся из окружения процесса MCP-сервера и никогда не пишутся в журнал.
+//  - groups.getById: параметр group_ids, ответ — response.groups (с 5.139);
+//  - wall.get документирован для пользовательского и сервисного ключа, поэтому
+//    читаем только стену сообщества и только по проверенному domain: параметр
+//    owner_id для wall.get не подтверждён и в коде не используется;
+//  - статистика — семейство partnerStats.*, а не метод partnerStats.
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 
@@ -36,7 +36,7 @@ export function config() {
     telegramChatId: process.env.TELEGRAM_CHANNEL_ID || '',
     vkToken: process.env.VK_ACCESS_TOKEN || '',
     vkGroupId: process.env.VK_GROUP_ID || '',
-    vkGroupDomain: process.env.VK_GROUP_DOMAIN || '',
+    vkGroupDomain: (process.env.VK_GROUP_DOMAIN || '').trim().toLowerCase(),
   }
 }
 
@@ -75,29 +75,17 @@ export async function telegram(method, params = {}, fetchImpl) {
   return payload.result
 }
 
-// Вложение: Telegram принимает file_id, http(s)-ссылку или загрузку multipart.
-export function telegramPhotoField(imagePath, chatId) {
-  const value = String(imagePath || '').trim()
-  if (!value) return null
-  if (/^https?:\/\//i.test(value)) return { kind: 'url', value }
-  if (/^[\w-]{20,}$/.test(value) && !value.includes('/') && !value.includes('.')) return { kind: 'file_id', value }
-  return { kind: 'upload', path: value, chatId }
-}
-
-export async function telegramSendPhoto(chatId, imagePath, caption, fetchImpl) {
-  const field = telegramPhotoField(imagePath, chatId)
-  if (!field) throw new SocialError('telegram_photo_required')
-  if (field.kind === 'url' || field.kind === 'file_id') {
-    return telegram('sendPhoto', { chat_id: chatId, photo: field.value, caption }, fetchImpl)
-  }
+// Отправка изображения: только файл из хранилища черновика, multipart.
+// Ссылки и file_id не принимаются — иначе содержимое не зафиксировано хешем.
+export async function telegramSendPhoto(chatId, storedPath, caption, fetchImpl) {
   const { telegramToken } = config()
   if (!telegramToken) throw new SocialError('telegram_token_missing')
   let bytes
-  try { bytes = readFileSync(field.path) } catch { throw new SocialError('telegram_photo_unreadable', field.path) }
+  try { bytes = readFileSync(String(storedPath)) } catch { throw new SocialError('telegram_photo_unreadable', String(storedPath)) }
   const form = new FormData()
   form.append('chat_id', String(chatId))
   if (caption) form.append('caption', String(caption))
-  form.append('photo', new Blob([bytes]), basename(field.path))
+  form.append('photo', new Blob([bytes]), basename(String(storedPath)))
   const doFetch = fetchImpl || fetch
   const response = await withTimeout(doFetch, `https://api.telegram.org/bot${telegramToken}/sendPhoto`, { method: 'POST', body: form })
   const payload = await response.json().catch(() => null)
@@ -107,18 +95,12 @@ export async function telegramSendPhoto(chatId, imagePath, caption, fetchImpl) {
   return payload.result
 }
 
-// Проверка права публикации у собственного бота: getMe → getChatMember.
 export async function telegramBotRights(fetchImpl) {
   const { telegramChatId } = config()
   if (!telegramChatId) throw new SocialError('telegram_channel_not_configured')
   const me = await telegram('getMe', {}, fetchImpl)
   const member = await telegram('getChatMember', { chat_id: telegramChatId, user_id: me.id }, fetchImpl)
-  return {
-    botId: me.id,
-    botUsername: me.username ?? null,
-    status: member?.status ?? null,
-    canPostMessages: member?.can_post_messages === true,
-  }
+  return { botId: me.id, botUsername: me.username ?? null, status: member?.status ?? null, canPostMessages: member?.can_post_messages === true }
 }
 
 export async function assertTelegramCanPost(fetchImpl) {
@@ -133,7 +115,6 @@ export function assertVkTarget(ownerId) {
   const { vkGroupId } = config()
   if (!vkGroupId) throw new SocialError('vk_group_not_configured')
   if (String(ownerId) !== `-${vkGroupId}`) throw new SocialError('vk_target_forbidden')
-  if (String(ownerId).startsWith('-') === false) throw new SocialError('vk_personal_wall_forbidden')
 }
 
 export async function vk(method, params = {}, fetchImpl) {
@@ -149,60 +130,67 @@ export async function vk(method, params = {}, fetchImpl) {
   })
   const payload = await response.json().catch(() => null)
   if (!response.ok || payload?.error) {
-    throw new SocialError('vk_api_error', {
-      status: response.status,
-      error_code: payload?.error?.error_code ?? null,
-      error_msg: payload?.error?.error_msg ?? null,
-    })
+    throw new SocialError('vk_api_error', { status: response.status, error_code: payload?.error?.error_code ?? null, error_msg: payload?.error?.error_msg ?? null })
   }
   return payload.response
 }
 
-// groups.getById: group_ids и разбор response.groups (формат с 5.139).
 export async function vkGroupInfo(fetchImpl) {
   const { vkGroupId } = config()
   if (!vkGroupId) throw new SocialError('vk_group_not_configured')
-  const response = await vk('groups.getById', { group_ids: vkGroupId, fields: 'members_count,description,site' }, fetchImpl)
+  const response = await vk('groups.getById', { group_ids: vkGroupId, fields: 'members_count,description,site,screen_name' }, fetchImpl)
   const group = Array.isArray(response) ? response[0] : response?.groups?.[0]
   if (!group) throw new SocialError('vk_group_not_found')
-  return { id: group.id, name: group.name ?? null, type: group.type ?? null, members: group.members_count ?? null, site: group.site ?? null }
+  return {
+    id: group.id,
+    name: group.name ?? null,
+    screenName: group.screen_name ?? null,
+    type: group.type ?? null,
+    members: group.members_count ?? null,
+    site: group.site ?? null,
+  }
 }
 
-// wall.get: только стена сообщества. domain предпочтителен, owner_id — запасной путь,
-// но только отрицательный: положительный означал бы личную страницу.
+// domain сообщества обязателен и должен совпадать с фактическим screen_name:
+// иначе запрос ушёл бы на неизвестную стену.
+export async function vkAssertDomain(fetchImpl) {
+  const { vkGroupDomain } = config()
+  if (!vkGroupDomain) throw new SocialError('vk_domain_required')
+  const info = await vkGroupInfo(fetchImpl)
+  const actual = String(info.screenName || '').toLowerCase()
+  if (!actual) throw new SocialError('vk_domain_unverified')
+  if (actual !== vkGroupDomain) throw new SocialError('vk_domain_mismatch', { configured: vkGroupDomain, actual })
+  return info
+}
+
+// wall.get: только domain, только filter=owner. Никакого owner_id.
 export function vkWallParams(extra = {}) {
-  const { vkGroupId, vkGroupDomain } = config()
-  if (!vkGroupId) throw new SocialError('vk_group_not_configured')
-  const base = vkGroupDomain ? { domain: vkGroupDomain } : { owner_id: `-${vkGroupId}` }
-  return { ...base, filter: 'owner', ...extra }
+  const { vkGroupDomain } = config()
+  if (!vkGroupDomain) throw new SocialError('vk_domain_required')
+  return { domain: vkGroupDomain, filter: 'owner', ...extra }
 }
 
 export async function vkListPosts(count = 10, fetchImpl) {
+  await vkAssertDomain(fetchImpl)
   const response = await vk('wall.get', vkWallParams({ count }), fetchImpl)
-  return { count: response?.count ?? 0, items: response?.items ?? [] }
+  return { domain: config().vkGroupDomain, count: response?.count ?? 0, items: response?.items ?? [] }
 }
 
-// Полный сценарий загрузки изображения: upload server → файл → saveWallPhoto.
-export async function vkUploadWallPhoto(imagePath, fetchImpl) {
+export async function vkUploadWallPhoto(storedPath, fetchImpl) {
   const { vkGroupId } = config()
   if (!vkGroupId) throw new SocialError('vk_group_not_configured')
   let bytes
-  try { bytes = readFileSync(String(imagePath)) } catch { throw new SocialError('vk_photo_unreadable', String(imagePath)) }
+  try { bytes = readFileSync(String(storedPath)) } catch { throw new SocialError('vk_photo_unreadable', String(storedPath)) }
   const server = await vk('photos.getWallUploadServer', { group_id: vkGroupId }, fetchImpl)
   const uploadUrl = server?.upload_url
   if (!uploadUrl) throw new SocialError('vk_upload_server_missing')
   const form = new FormData()
-  form.append('photo', new Blob([bytes]), basename(String(imagePath)))
+  form.append('photo', new Blob([bytes]), basename(String(storedPath)))
   const doFetch = fetchImpl || fetch
   const uploaded = await withTimeout(doFetch, uploadUrl, { method: 'POST', body: form })
   const uploadPayload = await uploaded.json().catch(() => null)
   if (!uploaded.ok || !uploadPayload?.photo) throw new SocialError('vk_upload_failed', { status: uploaded.status })
-  const saved = await vk('photos.saveWallPhoto', {
-    group_id: vkGroupId,
-    server: uploadPayload.server,
-    photo: uploadPayload.photo,
-    hash: uploadPayload.hash,
-  }, fetchImpl)
+  const saved = await vk('photos.saveWallPhoto', { group_id: vkGroupId, server: uploadPayload.server, photo: uploadPayload.photo, hash: uploadPayload.hash }, fetchImpl)
   const photo = Array.isArray(saved) ? saved[0] : saved?.[0]
   if (!photo?.id || !photo?.owner_id) throw new SocialError('vk_save_photo_failed')
   return `photo${photo.owner_id}_${photo.id}`
@@ -223,7 +211,7 @@ export async function platformStatus(fetchImpl) {
     result.telegram = { ok: false, code: error.code ?? 'error' }
   }
   try {
-    result.vk = { ok: true, ...(await vkGroupInfo(fetchImpl)) }
+    result.vk = { ok: true, ...(await vkGroupInfo(fetchImpl)), domainConfigured: Boolean(config().vkGroupDomain) }
   } catch (error) {
     result.vk = { ok: false, code: error.code ?? 'error' }
   }

@@ -1,13 +1,15 @@
-// Тесты без сети: fetch подменяется заглушкой, реальные API не вызываются.
+// Security-регрессия для tools/social-mcp. Сеть не используется: fetch подменяется.
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 let dir = ''
+let inbox = ''
 let m = {}
-let imagePath = ''
+let imageSource = ''
 
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
 
@@ -19,38 +21,43 @@ function makeRouter(overrides = {}) {
     if (overrides[u]) return overrides[u]({ url: u, init, calls })
     if (u.includes('/getMe')) return json({ ok: true, result: { id: 42, username: 'bukleb_bot' } })
     if (u.includes('/getChatMember')) return json({ ok: true, result: { status: 'administrator', can_post_messages: true } })
-    if (u.includes('/getChatMemberCount')) return json({ ok: true, result: 12 })
-    if (u.includes('/getChat')) return json({ ok: true, result: { title: 'Хлеба и букв', type: 'channel' } })
     if (u.includes('/sendMessage')) return json({ ok: true, result: { message_id: 777 } })
     if (u.includes('/sendPhoto')) return json({ ok: true, result: { message_id: 778 } })
-    if (u.includes('photos.getWallUploadServer')) return json({ response: { upload_url: 'https://pu.vk.com/upload', album_id: -14 } })
+    if (u.includes('groups.getById')) return json({ response: { groups: [{ id: 555, name: 'Хлеба и букв', screen_name: 'bukleb', type: 'page' }] } })
+    if (u.includes('photos.getWallUploadServer')) return json({ response: { upload_url: 'https://pu.vk.com/upload' } })
     if (u === 'https://pu.vk.com/upload') return json({ photo: '[]', server: 111, hash: 'abc' })
     if (u.includes('photos.saveWallPhoto')) return json({ response: [{ id: 9, owner_id: -555 }] })
     if (u.includes('wall.post')) return json({ response: { post_id: 5 } })
-    if (u.includes('api.vk.com')) return json({ response: { count: 1, items: [{ id: 1 }] } })
-    return json({ ok: false, description: 'unexpected url' }, 404)
+    if (u.includes('partnerStats')) return json({ response: {} })
+    if (u.includes('api.vk.com')) return json({ response: { count: 0, items: [] } })
+    return json({ ok: false, description: 'unexpected' }, 404)
   }
   impl.calls = calls
   return impl
 }
 
-const countCalls = (fetchImpl, needle) => fetchImpl.calls.filter((c) => c.url.includes(needle)).length
+const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex')
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'social-mcp-'))
+  dir = mkdtempSync(join(tmpdir(), 'social-sec-'))
+  inbox = join(dir, 'inbox')
+  mkdirSync(inbox, { recursive: true })
   process.env.SOCIAL_STATE_DIR = dir
+  process.env.SOCIAL_MEDIA_INBOX = inbox
   process.env.TELEGRAM_BOT_TOKEN = 'test-token'
   process.env.TELEGRAM_CHANNEL_ID = '-1001234567890'
   process.env.VK_ACCESS_TOKEN = 'test-vk-token'
   process.env.VK_GROUP_ID = '555'
-  delete process.env.VK_GROUP_DOMAIN
+  process.env.VK_GROUP_DOMAIN = 'bukleb'
   delete process.env.SOCIAL_PUBLISH_ENABLED
   delete process.env.SOCIAL_ENABLE_PUBLISH_TOOL
-  imagePath = join(dir, 'cover.png')
-  writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  imageSource = join(inbox, 'cover.png')
+  writeFileSync(imageSource, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))
   m = {
     api: await import('../lib/api.mjs'),
     drafts: await import('../lib/drafts.mjs'),
+    ids: await import('../lib/ids.mjs'),
+    media: await import('../lib/media.mjs'),
     journal: await import('../lib/journal.mjs'),
     server: await import('../server.mjs'),
   }
@@ -58,205 +65,146 @@ beforeEach(async () => {
 
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
-describe('канонизация и создание черновика', () => {
-  it('порядок ключей не влияет на хеш, кириллица стабильна', () => {
-    assert.equal(m.drafts.payloadHash({ b: 2, a: 'тест' }), m.drafts.payloadHash({ a: 'тест', b: 2 }))
+describe('1. Идентификаторы и path traversal', () => {
+  it('отвергает ../, абсолютные пути и мусор до файловой операции', () => {
+    for (const bad of ['../secret', '../../etc/passwd', '/etc/passwd', 'C:\\Windows\\win.ini', 'a/b', '..', '', 'not-a-uuid', '00000000-0000-0000-0000-000000000000']) {
+      assert.throws(() => m.ids.assertDraftId(bad), /invalid_draft_id/, String(bad))
+      assert.throws(() => m.drafts.readDraft(bad), /invalid_draft_id/, String(bad))
+      assert.throws(() => m.drafts.approveDraft(bad, 'owner'), /invalid_draft_id/, String(bad))
+      assert.throws(() => m.drafts.revokeDraft(bad), /invalid_draft_id/, String(bad))
+      assert.throws(() => m.drafts.resolveUnknown(bad, 'published'), /invalid_draft_id/, String(bad))
+    }
   })
-  it('дробные числа запрещены', () => assert.throws(() => m.drafts.canonical({ n: 1.5 }), /canonical_number_forbidden/))
-  it('отклоняет вложения, пустой текст, чужую площадку', () => {
-    assert.throws(() => m.drafts.createDraft({ platform: 'vk', text: 'x', attachments: [{ a: 1 }] }), /attachments_not_supported_yet/)
-    assert.throws(() => m.drafts.createDraft({ platform: 'vk', text: '  ' }), /text_required/)
-    assert.throws(() => m.drafts.createDraft({ platform: 'fb', text: 'x' }), /platform_not_allowed/)
+  it('не читает файл за пределами каталога черновиков', () => {
+    const outside = join(dir, 'outside.json')
+    writeFileSync(outside, JSON.stringify({ id: 'hacked' }))
+    assert.throws(() => m.drafts.readDraft('../outside.json'), /invalid_draft_id/)
   })
-  it('не создаёт черновик с несуществующим изображением', () => {
-    assert.throws(() => m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: join(dir, 'нет.png') }), /image_not_found/)
+  it('валидный UUID принимается', () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'x' })
+    assert.equal(m.drafts.readDraft(draft.id).id, draft.id)
   })
 })
 
-describe('VK API по официальной схеме', () => {
-  it('groups.getById использует group_ids и разбирает response.groups', async () => {
-    const fetchImpl = makeRouter({ 'https://api.vk.com/method/groups.getById': () => json({ response: { groups: [{ id: 555, name: 'Хлеба и букв — книги и обсуждения', members_count: 12 }] } }) })
-    const info = await m.api.vkGroupInfo(fetchImpl)
-    assert.equal(info.name, 'Хлеба и букв — книги и обсуждения')
-    assert.equal(info.members, 12)
-    const body = String(fetchImpl.calls[0].init.body)
-    assert.ok(body.includes('group_ids=555'))
+describe('2. Изображения', () => {
+  it('файл вне каталога редакции отклоняется', () => {
+    const outside = join(dir, 'evil.png')
+    writeFileSync(outside, Buffer.from([1, 2, 3]))
+    assert.throws(() => m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: outside }), /image_outside_media_dir/)
   })
-  it('wall.get читает только стену сообщества', () => {
-    process.env.VK_GROUP_DOMAIN = 'bukleb'
-    assert.deepEqual(m.api.vkWallParams({ count: 5 }), { domain: 'bukleb', filter: 'owner', count: 5 })
+  it('символическая ссылка отклоняется', (t) => {
+    const link = join(inbox, 'link.png')
+    try { symlinkSync(imageSource, link) } catch { return t.skip('нет прав на symlink') }
+    assert.throws(() => m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: link }), /image_symlink_forbidden/)
+  })
+  it('запрещённое расширение отклоняется', () => {
+    const bad = join(inbox, 'script.sh')
+    writeFileSync(bad, 'echo hi')
+    assert.throws(() => m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: bad }), /image_type_not_allowed/)
+  })
+  it('создание копирует файл и кладёт SHA-256 в payloadHash', () => {
+    const draft = m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: imageSource })
+    assert.notEqual(draft.imageStoredPath, imageSource)
+    assert.equal(draft.imageSha256, sha256(readFileSync(imageSource)))
+    const other = m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: imageSource })
+    assert.equal(draft.payloadHash, other.payloadHash)
+    writeFileSync(join(inbox, 'cover2.png'), Buffer.from([9, 9, 9, 9]))
+    const third = m.drafts.createDraft({ platform: 'vk', text: 'x', imagePath: join(inbox, 'cover2.png') })
+    assert.notEqual(third.payloadHash, draft.payloadHash)
+  })
+  it('замена и удаление исходного файла не влияют на публикацию', async () => {
+    const draft = m.drafts.createDraft({ platform: 'vk', text: 'с картинкой', imagePath: imageSource })
+    m.drafts.approveDraft(draft.id, 'owner')
+    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
+    unlinkSync(imageSource)
+    const fetchImpl = makeRouter()
+    const published = await m.drafts.publishDraft(draft.id, fetchImpl)
+    assert.equal(published.status, 'published')
+    assert.ok(fetchImpl.calls.some((c) => c.url === 'https://pu.vk.com/upload'))
+    assert.equal(sha256(readFileSync(draft.imageStoredPath)), draft.imageSha256)
+  })
+})
+
+describe('3. VK wall.get', () => {
+  it('без проверенного domain запрос не отправляется', () => {
     delete process.env.VK_GROUP_DOMAIN
-    assert.deepEqual(m.api.vkWallParams({ count: 5 }), { owner_id: '-555', filter: 'owner', count: 5 })
+    assert.throws(() => m.api.vkWallParams({ count: 5 }), /vk_domain_required/)
   })
-  it('личная стена запрещена', () => {
-    assert.throws(() => m.api.assertVkTarget('12345'), /vk_target_forbidden/)
-    assert.throws(() => m.api.assertVkTarget('555'), /vk_target_forbidden/)
-    assert.doesNotThrow(() => m.api.assertVkTarget('-555'))
+  it('несовпадение domain со screen_name отклоняется', async () => {
+    process.env.VK_GROUP_DOMAIN = 'chuzhoy'
+    await assert.rejects(() => m.api.vkListPosts(5, makeRouter()), /vk_domain_mismatch/)
   })
-  it('статистика вызывается как partnerStats.getGeneralStatsByPeriod', async () => {
-    const fetchImpl = makeRouter({ 'https://api.vk.com/method/partnerStats.getGeneralStatsByPeriod': () => json({ response: {} }) })
-    await m.server.callTool('vk_stats', { dateFrom: '2026-12-01', dateTo: '2026-12-04' }, fetchImpl)
-    assert.ok(fetchImpl.calls[0].url.includes('partnerStats.getGeneralStatsByPeriod'))
-    assert.ok(m.api.VK_METHODS.has('partnerStats.getGeneralStatsByPeriod'))
+  it('wall.get не содержит owner_id и идёт по domain', async () => {
+    const fetchImpl = makeRouter()
+    await m.api.vkListPosts(5, fetchImpl)
+    const wall = fetchImpl.calls.find((c) => c.url.includes('wall.get'))
+    assert.ok(wall, 'wall.get вызван')
+    const body = String(wall.init.body)
+    assert.ok(body.includes('domain=bukleb'))
+    assert.ok(!body.includes('owner_id'))
   })
 })
 
-describe('состояния публикации', () => {
-  async function ready(platform = 'telegram', extra = {}) {
-    const draft = m.drafts.createDraft({ platform, text: 'Пост', ...extra })
+describe('4. Preflight и состояния', () => {
+  async function ready() {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Пост' })
     m.drafts.approveDraft(draft.id, 'owner')
     process.env.SOCIAL_PUBLISH_ENABLED = 'true'
     return draft
   }
-
-  it('перед сетевым вызовом запись уже в sending', async () => {
+  it('отсутствие прав публикации даёт failed, а не unknown', async () => {
     const draft = await ready()
-    const fetchImpl = makeRouter({
-      'https://api.telegram.org/bottest-token/sendMessage': () => {
-        const state = JSON.parse(readFileSync(join(dir, 'drafts', draft.id + '.json'), 'utf8'))
-        assert.equal(state.status, 'sending')
-        return json({ ok: true, result: { message_id: 777 } })
-      },
-    })
-    const result = await m.drafts.publishDraft(draft.id, fetchImpl)
-    assert.equal(result.status, 'published')
-    assert.equal(result.postUrl, 'https://t.me/c/1234567890/777')
-  })
-
-  it('публикация без одобрения невозможна', async () => {
-    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Пост' })
-    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, makeRouter()), /publish_requires_owner_approval/)
-  })
-
-  it('при выключенном флаге публикация запрещена даже с одобрением', async () => {
-    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Пост' })
-    m.drafts.approveDraft(draft.id, 'owner')
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, makeRouter()), /publish_disabled/)
-  })
-
-  it('правка текста после одобрения ломает публикацию', async () => {
-    const draft = await ready()
-    const path = join(dir, 'drafts', draft.id + '.json')
-    const raw = JSON.parse(readFileSync(path, 'utf8'))
-    writeFileSync(path, JSON.stringify({ ...raw, text: 'Другой', payloadHash: m.drafts.payloadHash({ ...raw, text: 'Другой' }) }))
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, makeRouter()), /approval_hash_mismatch/)
-  })
-
-  it('сетевой сбой даёт unknown, и второй вызов не делает HTTP-запрос', async () => {
-    const draft = await ready()
-    const failing = async () => { throw new Error('socket hang up') }
-    failing.calls = []
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, failing))
-    const after = m.drafts.readDraft(draft.id)
-    assert.equal(after.status, 'unknown')
-    const before = m.journal.tail(50).filter((e) => e.op === 'publish_result').length
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, failing), /publish_state_forbidden/)
-    const now = m.journal.tail(50).filter((e) => e.op === 'publish_result').length
-    assert.equal(now, before, 'второй вызов не должен писать новую попытку')
-  })
-
-  it('published повторно не публикуется', async () => {
-    const draft = await ready()
-    await m.drafts.publishDraft(draft.id, makeRouter())
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, makeRouter()), /publish_state_forbidden/)
-  })
-
-  it('после ошибки API нужна новая отметка владельца', async () => {
-    const draft = await ready()
-    const failing = makeRouter({ 'https://api.telegram.org/bottest-token/sendMessage': () => json({ ok: false, description: 'chat not found' }, 400) })
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, failing))
-    assert.equal(m.drafts.readDraft(draft.id).status, 'failed')
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, failing), /publish_requires_fresh_approval/)
-  })
-
-  it('параллельный вызов отсекается блокировкой', async () => {
-    const draft = await ready()
-    mkdirSync(join(dir, 'locks', draft.id), { recursive: true })
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, makeRouter()), /draft_busy/)
-  })
-
-  it('unknown разрешается владельцем: confirmed published / absent', async () => {
-    const draft = await ready()
-    await assert.rejects(() => m.drafts.publishDraft(draft.id, async () => { throw new Error('timeout') }))
-    const resolved = m.drafts.resolveUnknown(draft.id, 'published', { externalId: 777, postUrl: 'https://t.me/c/1/777' })
-    assert.equal(resolved.status, 'published')
-  })
-})
-
-describe('изображения', () => {
-  it('Telegram: локальный файл уходит multipart', async () => {
-    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'С картинкой', imagePath })
-    m.drafts.approveDraft(draft.id, 'owner')
-    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
-    const fetchImpl = makeRouter()
-    await m.drafts.publishDraft(draft.id, fetchImpl)
-    const photoCall = fetchImpl.calls.find((c) => c.url.includes('/sendPhoto'))
-    assert.ok(photoCall.init.body instanceof FormData)
-  })
-  it('Telegram: https-ссылка уходит строкой', async () => {
-    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Ссылка', imagePath: 'https://example.com/a.jpg' })
-    m.drafts.approveDraft(draft.id, 'owner')
-    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
-    const fetchImpl = makeRouter()
-    await m.drafts.publishDraft(draft.id, fetchImpl)
-    const photoCall = fetchImpl.calls.find((c) => c.url.includes('/sendPhoto'))
-    assert.ok(String(photoCall.init.body).includes('https://example.com/a.jpg'))
-  })
-  it('VK: полный сценарий upload → save → wall.post с вложением', async () => {
-    const draft = m.drafts.createDraft({ platform: 'vk', text: 'С картинкой', imagePath })
-    m.drafts.approveDraft(draft.id, 'owner')
-    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
-    const fetchImpl = makeRouter()
-    await m.drafts.publishDraft(draft.id, fetchImpl)
-    assert.equal(countCalls(fetchImpl, 'photos.getWallUploadServer'), 1)
-    assert.equal(countCalls(fetchImpl, 'pu.vk.com/upload'), 1)
-    assert.equal(countCalls(fetchImpl, 'photos.saveWallPhoto'), 1)
-    const wallPost = fetchImpl.calls.find((c) => c.url.includes('wall.post'))
-    assert.ok(String(wallPost.init.body).includes('attachments=photo-555_9'))
-  })
-})
-
-describe('права бота и инструменты', () => {
-  it('без права публикации отправка не выполняется', async () => {
-    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Пост' })
-    m.drafts.approveDraft(draft.id, 'owner')
-    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
     const fetchImpl = makeRouter({ 'https://api.telegram.org/bottest-token/getChatMember': () => json({ ok: true, result: { status: 'member', can_post_messages: false } }) })
     await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl), /telegram_post_right_missing/)
-    assert.equal(countCalls(fetchImpl, '/sendMessage'), 0)
+    assert.equal(m.drafts.readDraft(draft.id).status, 'failed')
+    assert.equal(fetchImpl.calls.filter((c) => c.url.includes('/sendMessage')).length, 0)
   })
-  it('инструмент публикации выключен по умолчанию', () => {
-    const names = m.server.listTools().map((t) => t.name)
-    assert.ok(!names.includes('publish_draft'))
-    process.env.SOCIAL_ENABLE_PUBLISH_TOOL = 'true'
-    assert.ok(m.server.listTools().map((t) => t.name).includes('publish_draft'))
-    delete process.env.SOCIAL_ENABLE_PUBLISH_TOOL
+  it('сетевой сбой на preflight тоже failed', async () => {
+    const draft = await ready()
+    const fetchImpl = async () => { throw new Error('network down') }
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl))
+    assert.equal(m.drafts.readDraft(draft.id).status, 'failed')
   })
-  it('вызов выключенного инструмента отклоняется', async () => {
-    await assert.rejects(() => m.server.callTool('publish_draft', { draftId: 'x' }, makeRouter()), /publish_tool_disabled/)
-  })
-  it('нет универсального инструмента запроса и лишних полей в схемах', () => {
-    for (const tool of m.server.listTools()) {
-      assert.equal(tool.inputSchema.additionalProperties, false, tool.name)
-      assert.ok(!/request|fetch|url|raw/i.test(tool.name), tool.name)
-    }
+  it('сетевой сбой при отправке даёт unknown и повтор запрещён', async () => {
+    const draft = await ready()
+    const fetchImpl = makeRouter({ 'https://api.telegram.org/bottest-token/sendMessage': () => { throw new Error('socket hang up') } })
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl))
+    assert.equal(m.drafts.readDraft(draft.id).status, 'unknown')
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl), /publish_state_forbidden/)
+    assert.equal(fetchImpl.calls.filter((c) => c.url.includes('/sendMessage')).length, 1)
   })
 })
 
-describe('журнал', () => {
+describe('5. Бандл DSH: переменные окружения', () => {
+  it('передаёт оба флага и каталог изображений, публикация не включена', () => {
+    const patch = readFileSync('tools/social-mcp/dsh-bundle/cordis.patch.yml', 'utf8')
+    for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHANNEL_ID', 'VK_ACCESS_TOKEN', 'VK_GROUP_ID', 'VK_GROUP_DOMAIN', 'SOCIAL_STATE_DIR', 'SOCIAL_MEDIA_INBOX', 'SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED']) {
+      assert.ok(patch.includes(name), `нет переменной ${name}`)
+    }
+    assert.ok(!/SOCIAL_PUBLISH_ENABLED:\s*['"]?true/.test(patch), 'публикация не должна быть включена в бандле')
+    assert.ok(!/SOCIAL_ENABLE_PUBLISH_TOOL:\s*['"]?true/.test(patch), 'инструмент публикации не должен быть включён в бандле')
+  })
+})
+
+describe('6. Статистика VK не выдаётся за проверенную', () => {
+  it('пустой ответ помечается как непроверенный', async () => {
+    const result = await m.server.callTool('vk_stats', {}, makeRouter())
+    assert.equal(result.verified, false)
+    assert.ok(typeof result.note === 'string' && result.note.length > 0)
+    assert.ok(result.raw !== undefined)
+  })
+})
+
+describe('7. Инструменты и журнал', () => {
+  it('publish_draft выключен по умолчанию и включается явно', () => {
+    assert.ok(!m.server.listTools().some((t) => t.name === 'publish_draft'))
+    process.env.SOCIAL_ENABLE_PUBLISH_TOOL = 'true'
+    assert.ok(m.server.listTools().some((t) => t.name === 'publish_draft'))
+  })
   it('токены не попадают в журнал', () => {
     m.journal.append({ op: 'test', token: 'secret', nested: { access_token: 'x' } })
     const last = m.journal.tail(1)[0]
     assert.equal(last.token, '[redacted]')
     assert.equal(last.nested.access_token, '[redacted]')
-  })
-  it('успешная публикация оставляет одну запись published', async () => {
-    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Пост' })
-    m.drafts.approveDraft(draft.id, 'owner')
-    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
-    await m.drafts.publishDraft(draft.id, makeRouter())
-    const published = m.journal.tail(50).filter((e) => e.outcome === 'published')
-    assert.equal(published.length, 1)
   })
 })

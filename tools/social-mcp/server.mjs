@@ -66,8 +66,19 @@ export async function callTool(name, args = {}, fetchImpl) {
       return vkListPosts(args.count ?? 10, fetchImpl)
     case 'vk_comments':
       return vk('wall.getComments', { owner_id: `-${config().vkGroupId}`, post_id: args.postId, count: args.count ?? 20 }, fetchImpl)
-    case 'vk_stats':
-      return vk('partnerStats.getGeneralStatsByPeriod', vkStatsParams({ ...(args.dateFrom ? { date_from: args.dateFrom } : {}), ...(args.dateTo ? { date_to: args.dateTo } : {}) }), fetchImpl)
+    case 'vk_stats': {
+      // partnerStats.getGeneralStatsByPeriod не проверен живым ключом: права и формат
+      // ответа не подтверждены. Пустой ответ не выдаём за успешную аналитику.
+      const raw = await vk('partnerStats.getGeneralStatsByPeriod', vkStatsParams({ ...(args.dateFrom ? { date_from: args.dateFrom } : {}), ...(args.dateTo ? { date_to: args.dateTo } : {}) }), fetchImpl)
+      const empty = !raw || (typeof raw === 'object' && Object.keys(raw).length === 0)
+      return {
+        verified: false,
+        note: empty
+          ? 'VK статистika не проверена и ответ пуст: считай данние отсутствующими, а не нулевыми'
+          : 'VK статистika не проверена живым ключом: значения требуют подтверждения',
+        raw,
+      }
+    }
     case 'draft_create':
       return createDraft(args)
     case 'draft_list':
