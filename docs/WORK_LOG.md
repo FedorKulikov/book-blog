@@ -1269,3 +1269,11 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [PR run #35: success](https://github.com/FedorKulikov/book-blog/actions/runs/47194895453).
 - Успешно прошли node --check, offline test:smm-draft-ingress, offline test:smm-owner-review, TypeScript, ESLint и production build.
 - Подтверждена только корректность кода и сборки. RPC/БД и production доступ не проверялись.
+
+## 2026-12-04 — уточнение модели безопасности owner review RPC
+
+- **Что требовалось:** устранить противоречие между комментарием в owner-review helper и реализацией SMM migration: RPC фактически является узкой SECURITY DEFINER функцией, принадлежащей smm_internal, а не SECURITY INVOKER.
+- **Что сделано:** комментарий в lib/smm/owner-review.ts приведён к фактическому контракту: RPC самостоятельно получает auth.uid(), вызывает private owner-role predicate, проверяет profiles.role='admin' и ограничивает очередь 100 строками; HTTP endpoint не принимает user ID.
+- **Как сделано:** комментарий изменён в ветке smm/pr4-owner-approval; функциональная логика не менялась.
+- **Проверки:** изменение только комментария; повторная проверка затронутых PR CI будет указана в PR после выполнения. Production и Supabase не затрагивались.
+- **Публикация:** только ветка/PR, изменений main и Production нет.
