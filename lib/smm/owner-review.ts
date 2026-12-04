@@ -19,6 +19,21 @@ export interface SmmOwnerClient {
   ): PromiseLike<{ data: unknown; error: RpcError }>
 }
 
+export interface SmmUnknownOwnerClient extends SmmOwnerClient {
+  from(table: 'smm_posts'): {
+    select(columns: string): {
+      eq(column: 'status', value: 'unknown'): {
+        order(
+          column: 'updated_at',
+          options: { ascending: boolean },
+        ): {
+          limit(count: number): PromiseLike<{ data: unknown; error: RpcError }>
+        }
+      }
+    }
+  }
+}
+
 export type SmmOwnerDraft = {
   id: string
   material_title: string
@@ -27,6 +42,24 @@ export type SmmOwnerDraft = {
   payload_canonical: string
   payload_hash: string
 }
+
+export type SmmUnknownPost = {
+  id: string
+  platform: 'telegram' | 'vk'
+  scheduled_at: string
+  external_id: string | null
+  post_url: string | null
+  updated_at: string
+}
+
+export type SmmUnknownResolution =
+  | {
+      action: 'published'
+      postId: string
+      externalId: string
+      externalUrl: string | null
+    }
+  | { action: 'retry' | 'cancel'; postId: string }
 
 function json(body: unknown, status: number): Response {
   return Response.json(body, {
@@ -206,7 +239,179 @@ export async function approveSmmOwnerDraft(
   }
 }
 
-export async function readSmmApprovalRequest(request: Request): Promise<unknown> {
+
+const UTC_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/
+
+function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || !UTC_TIMESTAMP_PATTERN.test(value)) return false
+  return Number.isFinite(new Date(value).getTime())
+}
+
+function isSafeExternalId(value: unknown): value is string {
+  return typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= 256 &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value)
+}
+
+function isSafeExternalUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 2048) return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' &&
+      (url.hostname === 't.me' || url.hostname === 'vk.com') &&
+      url.username === '' &&
+      url.password === '' &&
+      (url.port === '' || url.port === '443') &&
+      url.pathname.startsWith('/')
+  } catch {
+    return false
+  }
+}
+
+function validateUnknownRow(value: unknown): SmmUnknownPost | null {
+  if (!isRecord(value)) return null
+  const { id, platform, scheduled_at, external_id, post_url, updated_at } = value
+
+  if (
+    typeof id !== 'string' ||
+    !UUID_PATTERN.test(id) ||
+    (platform !== 'telegram' && platform !== 'vk') ||
+    !isUtcTimestamp(scheduled_at) ||
+    !isUtcTimestamp(updated_at) ||
+    (external_id !== null && !isSafeExternalId(external_id)) ||
+    (post_url !== null && !isSafeExternalUrl(post_url))
+  ) return null
+
+  return {
+    id,
+    platform,
+    scheduled_at,
+    external_id: external_id as string | null,
+    post_url: post_url as string | null,
+    updated_at,
+  }
+}
+
+/**
+ * The queue query is deliberately column-limited. The database RLS policy
+ * protects smm_posts; the helper RPC gives the endpoint an explicit 403 for
+ * non-admin sessions instead of making them look like an empty queue.
+ */
+export async function listSmmOwnerUnknown(
+  client: SmmUnknownOwnerClient,
+): Promise<Response> {
+  const authError = await requireOwnerSession(client)
+  if (authError) return authError
+
+  try {
+    const { data: isAdmin, error: adminError } = await client.rpc('smm_is_current_user_admin')
+    if (adminError) return json({ error: 'smm_review_unavailable' }, 503)
+    if (isAdmin !== true) return json({ error: 'admin_only' }, 403)
+
+    const { data, error } = await client
+      .from('smm_posts')
+      .select('id, platform, scheduled_at, external_id, post_url, updated_at')
+      .eq('status', 'unknown')
+      .order('updated_at', { ascending: false })
+      .limit(MAX_QUEUE_ROWS)
+
+    if (error || !Array.isArray(data) || data.length > MAX_QUEUE_ROWS) {
+      return json({ error: 'smm_review_unavailable' }, 503)
+    }
+
+    const unknowns = data.map(validateUnknownRow)
+    if (unknowns.some(post => post === null)) {
+      return json({ error: 'invalid_smm_unknown_response' }, 503)
+    }
+
+    return json({
+      unknowns: (unknowns as SmmUnknownPost[]).map(post => ({
+        id: post.id,
+        platform: post.platform,
+        scheduledAt: post.scheduled_at,
+        externalId: post.external_id,
+        externalUrl: post.post_url,
+        updatedAt: post.updated_at,
+      })),
+    }, 200)
+  } catch {
+    return json({ error: 'smm_review_unavailable' }, 503)
+  }
+}
+
+function resolutionErrorStatus(error: RpcError): { status: number; code: string } {
+  switch (error?.code) {
+    case '28000':
+      return { status: 401, code: 'unauthorized' }
+    case '42501':
+      return { status: 403, code: 'admin_only' }
+    case '22023':
+    case '23505':
+      return { status: 409, code: 'unknown_resolution_conflict' }
+    default:
+      return { status: 503, code: 'smm_review_unavailable' }
+  }
+}
+
+export async function resolveSmmUnknownPost(
+  client: SmmOwnerClient,
+  input: SmmUnknownResolution,
+): Promise<Response> {
+  const authError = await requireOwnerSession(client)
+  if (authError) return authError
+
+  if (!UUID_PATTERN.test(input.postId)) {
+    return json({ error: 'invalid_post_id' }, 400)
+  }
+
+  let name: string
+  let args: Record<string, unknown>
+
+  if (input.action === 'published') {
+    const responseHash = sha256Hex(canonicalizeJson({
+      source: 'owner_manual_resolution',
+      post_id: input.postId,
+      external_id: input.externalId,
+      external_url: input.externalUrl,
+    }))
+    name = 'smm_resolve_unknown_published'
+    args = {
+      p_post_id: input.postId,
+      p_external_id: input.externalId,
+      p_external_url: input.externalUrl,
+      p_response_hash: responseHash,
+    }
+  } else if (input.action === 'retry') {
+    name = 'smm_authorize_retry'
+    args = { p_post_id: input.postId }
+  } else {
+    name = 'smm_resolve_unknown_cancelled'
+    args = { p_post_id: input.postId }
+  }
+
+  try {
+    const { data, error } = await client.rpc(name, args)
+    if (error) {
+      const mapped = resolutionErrorStatus(error)
+      return json({ error: mapped.code }, mapped.status)
+    }
+    if (data !== true) return json({ error: 'unknown_post_no_longer_pending' }, 409)
+
+    return json({
+      resolved: true,
+      status: input.action === 'published'
+        ? 'published'
+        : input.action === 'retry'
+          ? 'approved'
+          : 'cancelled',
+    }, 200)
+  } catch {
+    return json({ error: 'smm_review_unavailable' }, 503)
+  }
+}
+
+async function readStrictJsonRequest(request: Request): Promise<unknown> {
   const contentType = (request.headers.get('content-type') || '').split(';', 1)[0]?.trim().toLowerCase()
   if (contentType !== 'application/json') {
     throw new TypeError('content_type_must_be_json')
@@ -245,13 +450,69 @@ export async function readSmmApprovalRequest(request: Request): Promise<unknown>
     throw new SyntaxError('invalid_utf8')
   }
 
-  let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    return JSON.parse(text) as unknown
   } catch {
     throw new SyntaxError('invalid_json')
   }
-  if (!isRecord(parsed) || Object.keys(parsed).length !== 1 || typeof parsed.postId !== 'string') {
+}
+
+export async function readSmmUnknownResolutionRequest(
+  request: Request,
+): Promise<SmmUnknownResolution> {
+  const parsed = await readStrictJsonRequest(request)
+  if (!isRecord(parsed) || typeof parsed.postId !== 'string' || !UUID_PATTERN.test(parsed.postId)) {
+    throw new TypeError('invalid_request_shape')
+  }
+
+  if (parsed.action === 'published') {
+    const keys = Object.keys(parsed)
+    if (
+      keys.some(key => !['postId', 'action', 'externalId', 'externalUrl'].includes(key)) ||
+      !keys.includes('postId') ||
+      !keys.includes('action') ||
+      !keys.includes('externalId') ||
+      !isSafeExternalId(parsed.externalId)
+    ) {
+      throw new TypeError('invalid_request_shape')
+    }
+
+    let externalUrl: string | null = null
+    if (parsed.externalUrl !== undefined && parsed.externalUrl !== null) {
+      if (typeof parsed.externalUrl !== 'string' || !isSafeExternalUrl(parsed.externalUrl)) {
+        throw new TypeError('invalid_external_url')
+      }
+      externalUrl = parsed.externalUrl
+    }
+
+    return {
+      action: 'published',
+      postId: parsed.postId,
+      externalId: parsed.externalId,
+      externalUrl,
+    }
+  }
+
+  if (
+    parsed.action !== 'retry' && parsed.action !== 'cancel'
+  ) {
+    throw new TypeError('invalid_action')
+  }
+  if (Object.keys(parsed).length !== 2 || !Object.hasOwn(parsed, 'postId')) {
+    throw new TypeError('invalid_request_shape')
+  }
+
+  return { action: parsed.action, postId: parsed.postId }
+}
+
+export async function readSmmApprovalRequest(request: Request): Promise<unknown> {
+  const parsed = await readStrictJsonRequest(request)
+  if (
+    !isRecord(parsed) ||
+    Object.keys(parsed).length !== 1 ||
+    typeof parsed.postId !== 'string' ||
+    !UUID_PATTERN.test(parsed.postId)
+  ) {
     throw new TypeError('invalid_request_shape')
   }
   return parsed.postId
