@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { createClient } from '@supabase/supabase-js'
 
-const MEDIA_BUCKET = 'smm-media'
+const MEDIA_BUCKET = 'smm'
 const LEASE_SECONDS = 600
 const MAX_CANONICAL_BYTES = 64 * 1024
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
