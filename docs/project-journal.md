@@ -921,3 +921,12 @@ Workflow гостевого UX-аудита
 - Существующая страница `/rules` и её формулировки не изменялись.
 - Существующие title/description главной, глобальные метаданные, индексация книг, порог 300 символов, sitemap и данные не менялись.
 - Проверки CI запускаются для PR; результат будет добавлен после завершения GitHub Actions.
+
+### 2026-12-04 — фактический тест SMM schema на disposable PostgreSQL 17
+
+- **Что требовалось:** исполнить SMM migration и tests/sql/smm-queue.test.sql в отдельной PostgreSQL 17 базе, исключив риск случайного обращения к Production.
+- **Что сделано:** в отдельном workflow PR #132 добавлен job с одноразовым postgres:17, минимальными permissions и запуском psql с ON_ERROR_STOP=1. Тест дважды применяет миграцию и проверяет ACL/RLS, owner approval, double claim, expired claimed → approved, expired sending → unknown, исходный run_id в audit, дубли hash, приватный Storage, owner resolution unknown, receipt, retry authorization/block и cancellation.
+- **Как сделано:** первый реальный тест выявил прямое чтение profiles из Storage restrictive policy при сессии authenticated non-owner. В миграции PR #129 заменена эта часть на существующий SECURITY DEFINER helper smm_is_current_user_admin() без выдачи прямых прав на profiles. SQL fixture дополнен тестами owner-only resolution. CI вынесен из PR #129, чтобы не нарушить согласованный трёхфайловый scope.
+- **Проверки:** GitHub Actions SMM PostgreSQL 17 run #6 завершился success на PostgreSQL 17.12. Обе установки миграции и все SQL assertions прошли; последняя команда тестового script завершила транзакцию ROLLBACK. Disposable container автоматически остановлен и удалён.
+- **Что осталось:** fixture минимален и не является полноценным Supabase Auth/Storage stack. Реальный Storage API, Production DB и production migration workflow не запускались. Необходимы отдельное решение владельца о merge PR #129 и post-apply verification.
+- **Публикация:** workflow остаётся в PR #132, исправленная migration/SQL test — в PR #129. Оба PR открыты и не слиты; Production не менялся.
