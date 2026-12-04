@@ -1077,3 +1077,12 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [PR run #35: success](https://github.com/FedorKulikov/book-blog/actions/runs/47194895453).
 - Успешно прошли node --check, offline test:smm-draft-ingress, offline test:smm-owner-review, TypeScript, ESLint и production build.
 - Подтверждена только корректность кода и сборки. RPC/БД и production доступ не проверялись.
+
+### 2026-12-04 — ручная обработка неопределённых SMM-публикаций
+
+- **Что требовалось:** добавить в интерфейс владельца безопасное разрешение постов со статусом `unknown`, чтобы не было автоматического повторного send при неоднозначном ответе площадки.
+- **Что сделано:** добавлен GET/POST `/api/smm/unknown`; очередь читает только необходимые поля и максимум 100 записей. Вызовы действий используют RPC `smm_resolve_unknown_published`, `smm_authorize_retry`, `smm_resolve_unknown_cancelled`. В UI добавлены ручная фиксация найденной публикации, осознанное разрешение Telegram retry и отмена. VK retry отключён. Сервер генерирует SHA-256 квитанции, не принимает actor/user ID, проверяет strict JSON, внешние ID/URL и права владельца. Добавлены offline-тесты, ESLint route и описание архитектуры.
+- **Как сделано:** отдельная ветка `smm/pr6-unknown-resolution` от точного HEAD PR #127; миграция PR #129 и runner PR #128 не менялись. Проверка роли выполняется и на серверном HTTP-слое, и в DB RPC/RLS.
+- **Проверки:** тестовые сценарии подготовлены, CI на новый HEAD ещё не подтверждён; SQL-тест миграции, реальные API-пробы и публикации не запускались.
+- **Что осталось:** PR #130 требует миграцию PR #129. Внешний Storage, Telegram API и VK не подключались. Автоповтор VK недоступен до реализации и отдельной проверки publisher.
+- **Публикация:** работа остаётся в ветке PR #130; Production, `main`, база, Storage, secrets и реальные публикации не затронуты.
