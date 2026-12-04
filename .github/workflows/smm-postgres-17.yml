@@ -1,0 +1,56 @@
+name: SMM PostgreSQL 17 migration test
+
+on:
+  push:
+    branches:
+      - 'smm/**'
+    paths:
+      - 'supabase/migrations/20261221_smm_queue.sql'
+      - 'tests/sql/smm-queue.test.sql'
+      - '.github/workflows/smm-postgres-17.yml'
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261221_smm_queue.sql'
+      - 'tests/sql/smm-queue.test.sql'
+      - '.github/workflows/smm-postgres-17.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smm-postgres-17-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: smm_queue_test
+          POSTGRES_PASSWORD: local-only-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d smm_queue_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run SMM migration and SQL tests in disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres_id='\${{ job.services.postgres.id }}'
+          docker exec "$postgres_id" mkdir -p /workspace
+          docker cp tests "$postgres_id:/workspace/"
+          docker cp supabase "$postgres_id:/workspace/"
+          docker exec --user postgres "$postgres_id" psql -d smm_queue_test -v ON_ERROR_STOP=1 -f /workspace/tests/sql/smm-queue.test.sql
