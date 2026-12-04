@@ -1257,3 +1257,11 @@ Bearer-аутентификацию, строгую проверку черно�
 **Проверки и границы**
 - Изменения находятся только в существующей ветке PR #126. GitHub Actions run #87 завершился success: node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build прошли.
 - PR не слит; PR #124, migration #129, production, секреты и переменные не менялись. Telegram/VK API не вызывались.
+
+
+## 2026-12-04 — Сверка журналов PR #124 и PR #126
+
+- PR #126: этап с запретом непустого attachments описан в обоих журналах выше; attachments допускает только [].
+- PR #124: отдельно документированы GitHub Actions Variables/Secrets и добавлен проектный Skill book-blog-marketing для DeepSeek Harness.
+- Документы PR #124 остаются в его собственной ветке; они не перенесены в PR #126 и не меняют его base/head.
+- Ни PR не слит; production, секреты, переменные, миграции и внешняя публикация не затрагивались.
