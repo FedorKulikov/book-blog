@@ -1262,7 +1262,7 @@ Bearer-аутентификацию, строгую проверку черно�
 Изменения находятся в отдельной ветке `smm/pr-media-upload`, основанной на PR #126. Storage bucket `smm` будет создан только после отдельного применения миграции PR #129.
 
 **Проверки**
-Добавлены offline-сценарии: конфигурация, отказ Bearer, неподдерживаемый тип, JPEG/PNG сигнатуры, совпадение MIME, SHA-256, rate-limit, превышение Content-Length и ошибка Storage без утечки провайдерских деталей. На момент этой записи CI ещё не завершён; локальный тест отдельно не выполнялся. Реальные Storage/API и публикации не использовались.
+Добавлены offline-сценарии: конфигурация, отказ Bearer, неподдерживаемый тип, JPEG/PNG сигнатуры, совпадение MIME, SHA-256, rate-limit, превышение Content-Length и ошибка Storage без утечки провайдерских деталей. GitHub Actions SMM scripts and draft ingress check — [PR run #74: success](https://github.com/FedorKulikov/book-blog/actions/runs/47291672566): node --check, offline draft ingress tests, offline media upload tests (11 сценариев), TypeScript, ESLint и production build завершились success. Реальные Storage/API и публикации не использовались.
 
 **Что не получилось / осталось**
 Миграция PR #129 не применена; наличие bucket в Production не подтверждено. Загруженные, но не связанные с черновиком объекты остаются в приватном bucket; автоматическая очистка orphan objects не включена и требует отдельной политики retention. Поддерживаются только JPEG/PNG, не PDF/GIF/SVG.
