@@ -1025,3 +1025,44 @@ payload публикации, корректно описать Supabase keys/RL
 - В рамках этой работы токены не запрашивались; внешние Telegram/VK API не вызывались; публикаций и изменений данных не было.
 - Supabase migrations, tables, grants, RLS, production data и secrets не менялись.
 - PR #125 оставлен открытым и не слит.
+
+## 2026-12-03 — SMM PR-3: защищённый вход для черновиков
+
+**Задача**
+Добавить первый слой между DSH-агентом и будущей SMM-БД: отдельную
+Bearer-аутентификацию, строгую проверку черновиков, canonical JSON и узкий набор RPC.
+
+**Сделано**
+- Добавлен POST /api/smm/drafts с операциями create_material, create_post и update_draft. Маршрут не умеет читать чужие записи, одобрять или публиковать.
+- Добавлен отдельный серверный Supabase client через SUPABASE_SMM_SECRET_KEY формата sb_secret_; ключ не передаётся агенту и не переиспользуется runner.
+- SMM_DRAFT_TOKEN — минимум 32 случайных байта, сравнивается constant-time; сервер передаёт БД только SHA-256 fingerprint для атомарного rate limit (30 запросов/60 секунд).
+- Валидация ограничивает body 64 KiB, проверяет платформу, numeric allowlist ID, UTC расписание, длины текста, источники, относительные Storage paths, SHA-256 файлов и размеры.
+- Добавлены canonical JSON serializer с Unicode code point сортировкой и SHA-256 helper; подготовлены offline-тесты на auth, конфигурацию, лимиты, канонизацию, allowlist, RPC и ошибки.
+- GitHub Actions для SMM расширен: npm ci, node --check, offline test, TypeScript и ESLint для нового ingress.
+- docs/smm/architecture.md дополнен контрактом HTTP/RPC и текущим состоянием.
+
+**Границы**
+- SMM migration/RPC-функций пока нет; до их появления endpoint возвращает 503 и не создаёт записи.
+- Секреты не создавались и не добавлялись в GitHub/Layero; реальные запросы к Telegram/VK не выполнялись.
+- Production Supabase, DB schema, RLS, Storage и production data не менялись.
+- PR #126 остаётся stacked поверх PR #125 и не слит.
+
+**CI PR #126**
+- GitHub Actions SMM scripts and draft ingress check — [run #19: success](https://github.com/FedorKulikov/book-blog/actions/runs/47193445336).
+- Успешно прошли node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build с placeholder Supabase env.
+- Проверены только код и сборка. Схема Supabase не менялась; миграции/RPC не применялись.
+
+### 2026-12-04 — PR #126: ограничение attachments
+
+- В draft ingress закреплено единственное поддерживаемое значение attachments — пустой массив []; непустой массив возвращает 422 attachments_not_supported_yet.
+- Добавлены offline-сценарии для отказа непустого массива и успешного canonical payload с attachments: [].
+- Архитектура уточнена: файловые вложения — отдельная задача, Telegram publisher их пока не поддерживает.
+- GitHub Actions run #87 завершился success: syntax check, offline tests, TypeScript, ESLint и production build прошли. Изменён только PR #126; без merge, production/миграций/секретов и внешних API-запросов.
+
+
+## 2026-12-04 — Сверка журналов PR #124 и PR #126
+
+- PR #126: этап с запретом непустого attachments описан в обоих журналах выше; attachments допускает только [].
+- PR #124: отдельно документированы GitHub Actions Variables/Secrets и добавлен проектный Skill book-blog-marketing для DeepSeek Harness.
+- Документы PR #124 остаются в его собственной ветке; они не перенесены в PR #126 и не меняют его base/head.
+- Ни PR не слит; production, секреты, переменные, миграции и внешняя публикация не затрагивались.
