@@ -203,7 +203,8 @@ test('image bytes are hashed and uploaded as multipart photo', async () => {
   assert.equal(fixture.sent[0].url.endsWith('/sendPhoto'), true)
   assert.equal(fixture.sent[0].init.body instanceof FormData, true)
   assert.equal(fixture.sent[0].init.body.get('caption'), payload.body)
-  assert.equal(fixture.calls.some(call => call.name === 'storage.download'), true)
+  const storageDownload = fixture.calls.find(call => call.name === 'storage.download')
+  assert.deepEqual(storageDownload?.args, { bucket: 'smm', path: 'smm/winter.png' })
 })
 
 test('media hash mismatch fails before any Telegram call', async () => {
