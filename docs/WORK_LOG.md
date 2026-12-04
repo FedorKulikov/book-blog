@@ -1113,3 +1113,27 @@ Workflow гостевого UX-аудита
 - Существующая страница `/rules` и её формулировки не изменялись.
 - Существующие title/description главной, глобальные метаданные, индексация книг, порог 300 символов, sitemap и данные не менялись.
 - Проверки CI запускаются для PR; результат будет добавлен после завершения GitHub Actions.
+
+## 2026-12-04 — изолированный PostgreSQL 17 прогон SMM-миграции
+
+**Что требовалось**
+Получить фактическое выполнение новой SMM-миграции и её SQL-тестов в отдельной PostgreSQL 17 базе, не используя Production DB и не добавляя CI-workflow в ограниченный по файлам PR #129.
+
+**Что сделано**
+- В отдельной ветке добавлен .github/workflows/smm-postgres-17.yml: disposable service container postgres:17, минимальные contents: read, без credentials Production и без подключений к Supabase.
+- Тест копирует только tests и supabase в контейнер и запускает tests/sql/smm-queue.test.sql с ON_ERROR_STOP=1.
+- Реальное выполнение выявило дефект Storage restrictive RLS: authenticated non-owner не имел SELECT на profiles, а policy напрямую читала эту таблицу.
+- В разрешённом файле миграции PR #129 обе проверки Storage policy переведены на существующий защищённый public.smm_is_current_user_admin(). Прямые права чтения profiles не добавлялись.
+- SQL-тест расширен проверками owner-only unknown resolution: найденная публикация/квитанция, разрешение повтора, блокировка повтора при существующей квитанции, отмена и аудит; добавлены проверки EXECUTE grants для этих RPC и определения helper в restrictive Storage policy.
+
+**Как сделано**
+Workflow находится в отдельном PR #132, основанном на PR #129. В PR #129 по-прежнему только три заранее согласованных файла: migration, SQL test, manual rollback. База запуска создаётся GitHub Actions на один прогон и автоматически удаляется после job.
+
+**Проверки**
+GitHub Actions SMM PostgreSQL 17 run #6 завершился success на PostgreSQL 17.12. Миграция применена дважды (вторая установка проверяет идемпотентность), security/RLS/ACL сценарии и все SQL-поведенческие тесты завершились без ошибок; транзакция с тестовыми Auth/profile/SMM/Storage строками завершилась ROLLBACK. Контейнер остановлен и удалён. Это реальное выполнение теста, не статическая проверка. Production SQL не запускался.
+
+**Что не получилось / осталось**
+Тестовая среда — минимальный совместимый disposable PostgreSQL fixture, а не полный локальный Supabase stack. Проверка не доказывает интеграцию реального Supabase Storage API/Auth Gateway и не заменяет последующую post-apply проверку Production после отдельного решения владельца.
+
+**Публикация**
+Только отдельный workflow PR #132 и согласованные исправления SQL в PR #129. Ни один PR не слит; Production DB/Storage и пользовательские данные не менялись.
