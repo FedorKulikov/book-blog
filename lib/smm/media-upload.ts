@@ -241,9 +241,10 @@ export function createSmmMediaUploadHandler(dependencies: Dependencies) {
       }, 201)
     } catch (error) {
       if (error instanceof MediaUploadError) {
-        const headers = error.status === 429
-          ? { 'Retry-After': String(RATE_WINDOW_SECONDS) }
-          : {}
+        const headers: Record<string, string> = {}
+        if (error.status === 429) {
+          headers['Retry-After'] = String(RATE_WINDOW_SECONDS)
+        }
         return json({ error: error.code }, error.status, headers)
       }
       return json({ error: 'smm_media_storage_unavailable' }, 503)
