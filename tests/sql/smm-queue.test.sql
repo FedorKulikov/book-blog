@@ -253,6 +253,18 @@ begin
     raise exception 'owner approval EXECUTE grant is not authenticated-only';
   end if;
 
+  if has_function_privilege('anon', 'public.smm_resolve_unknown_published(uuid,text,text,text)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('service_role', 'public.smm_resolve_unknown_published(uuid,text,text,text)'::regprocedure, 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.smm_resolve_unknown_published(uuid,text,text,text)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('anon', 'public.smm_authorize_retry(uuid)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('service_role', 'public.smm_authorize_retry(uuid)'::regprocedure, 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.smm_authorize_retry(uuid)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('anon', 'public.smm_resolve_unknown_cancelled(uuid)'::regprocedure, 'EXECUTE')
+     or has_function_privilege('service_role', 'public.smm_resolve_unknown_cancelled(uuid)'::regprocedure, 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.smm_resolve_unknown_cancelled(uuid)'::regprocedure, 'EXECUTE') then
+    raise exception 'unknown-resolution RPC EXECUTE grants are not authenticated-only';
+  end if;
+
   if has_function_privilege('anon', 'public.smm_create_post(uuid,text,text,timestamptz)'::regprocedure, 'EXECUTE')
      or has_function_privilege('authenticated', 'public.smm_create_post(uuid,text,text,timestamptz)'::regprocedure, 'EXECUTE')
      or not has_function_privilege('service_role', 'public.smm_create_post(uuid,text,text,timestamptz)'::regprocedure, 'EXECUTE') then
@@ -311,8 +323,10 @@ begin
        and not ('public' = any(roles))
        and qual like '%bucket_id%'
        and qual like '%smm%'
+       and qual like '%smm_is_current_user_admin%'
        and with_check like '%bucket_id%'
        and with_check like '%smm%'
+       and with_check like '%smm_is_current_user_admin%'
   ) then
     raise exception 'restrictive Storage guard for bucket smm is missing';
   end if;
@@ -650,7 +664,242 @@ begin
 end;
 $assert_claimed_recovery$;
 
--- 4. Private Storage bucket access: an anon user and an authenticated
+-- 4. Owner-only manual resolution of uncertain publisher results.
+-- A non-owner must not be able to cancel or resolve an unknown post.
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '22222222-2222-4222-8222-222222222222',
+  true
+);
+
+do $non_owner_unknown_resolution$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.sending_post')::uuid;
+begin
+  begin
+    perform public.smm_resolve_unknown_cancelled(v_post_id);
+    raise exception 'non-owner unexpectedly resolved an unknown SMM post';
+  exception
+    when insufficient_privilege then
+      null;
+  end;
+end;
+$non_owner_unknown_resolution$;
+
+reset role;
+
+-- Owner finds the message and records a manual receipt. This must change the
+-- post to published, persist the receipt, and append an audit event.
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+
+do $owner_resolve_published$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.sending_post')::uuid;
+begin
+  if not public.smm_resolve_unknown_published(
+    v_post_id,
+    'smm-test-external-123',
+    'https://t.me/smm_test_channel/123',
+    pg_catalog.repeat('a', 64)
+  ) then
+    raise exception 'owner could not resolve the found Telegram publication';
+  end if;
+end;
+$owner_resolve_published$;
+
+reset role;
+
+do $assert_owner_resolve_published$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.sending_post')::uuid;
+  v_status text;
+  v_external_id text;
+  v_post_url text;
+  v_receipt_count integer;
+  v_audit_count integer;
+begin
+  select status, external_id, post_url
+    into v_status, v_external_id, v_post_url
+    from public.smm_posts
+   where id = v_post_id;
+
+  select pg_catalog.count(*)::integer
+    into v_receipt_count
+    from public.smm_receipts
+   where platform = 'telegram'
+     and external_id = 'smm-test-external-123';
+
+  select pg_catalog.count(*)::integer
+    into v_audit_count
+    from public.smm_attempts
+   where post_id = v_post_id
+     and phase = 'recovery'
+     and outcome = 'owner_resolved_published';
+
+  if v_status is distinct from 'published'
+     or v_external_id is distinct from 'smm-test-external-123'
+     or v_post_url is distinct from 'https://t.me/smm_test_channel/123'
+     or v_receipt_count <> 1
+     or v_audit_count <> 1 then
+    raise exception 'manual published resolution did not persist post, receipt and audit state';
+  end if;
+end;
+$assert_owner_resolve_published$;
+
+-- Retry is allowed only after an explicit owner action, and it records both
+-- the responsible owner and timestamp. Use a separate expired-claim fixture.
+update public.smm_posts
+   set status = 'unknown',
+       updated_at = pg_catalog.clock_timestamp()
+ where id = pg_catalog.current_setting('smm.test.claimed_post')::uuid;
+
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+
+do $owner_authorize_retry$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.claimed_post')::uuid;
+begin
+  if not public.smm_authorize_retry(v_post_id) then
+    raise exception 'owner could not authorize a retry for an unknown post without a receipt';
+  end if;
+end;
+$owner_authorize_retry$;
+
+reset role;
+
+do $assert_owner_authorize_retry$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.claimed_post')::uuid;
+  v_status text;
+  v_retry_owner uuid;
+  v_retry_at timestamptz;
+  v_audit_count integer;
+begin
+  select status, retry_authorized_by, retry_authorized_at
+    into v_status, v_retry_owner, v_retry_at
+    from public.smm_posts
+   where id = v_post_id;
+
+  select pg_catalog.count(*)::integer
+    into v_audit_count
+    from public.smm_attempts
+   where post_id = v_post_id
+     and phase = 'recovery'
+     and outcome = 'owner_authorized_retry';
+
+  if v_status is distinct from 'approved'
+     or v_retry_owner is distinct from '11111111-1111-4111-8111-111111111111'::uuid
+     or v_retry_at is null
+     or v_audit_count <> 1 then
+    raise exception 'owner retry authorization did not persist state and audit';
+  end if;
+end;
+$assert_owner_authorize_retry$;
+
+-- A matching receipt blocks an unsafe retry.
+update public.smm_posts
+   set status = 'unknown',
+       updated_at = pg_catalog.clock_timestamp()
+ where id = pg_catalog.current_setting('smm.test.duplicate_post')::uuid;
+
+insert into public.smm_receipts (platform, external_id, payload_hash, raw)
+select post.platform, 'smm-test-retry-blocker', post.payload_hash,
+       '{"source":"synthetic_retry_blocker"}'::jsonb
+  from public.smm_posts as post
+ where post.id = pg_catalog.current_setting('smm.test.duplicate_post')::uuid;
+
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+
+do $owner_retry_receipt_block$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.duplicate_post')::uuid;
+  v_rejected boolean := false;
+begin
+  begin
+    perform public.smm_authorize_retry(v_post_id);
+  exception
+    when sqlstate '22023' then
+      v_rejected := true;
+  end;
+
+  if not v_rejected then
+    raise exception 'retry unexpectedly allowed when a receipt already exists for the payload';
+  end if;
+end;
+$owner_retry_receipt_block$;
+
+reset role;
+
+-- Cancellation closes only the queue record and writes an audit event; it
+-- does not delete or mutate a remote publication.
+update public.smm_posts
+   set status = 'unknown',
+       run_id = null,
+       claimed_at = null,
+       lease_expires_at = null,
+       sending_started_at = null,
+       updated_at = pg_catalog.clock_timestamp()
+ where id = pg_catalog.current_setting('smm.test.owner_post')::uuid;
+
+set local role authenticated;
+select pg_catalog.set_config(
+  'request.jwt.claim.sub',
+  '11111111-1111-4111-8111-111111111111',
+  true
+);
+
+do $owner_cancel_unknown$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.owner_post')::uuid;
+begin
+  if not public.smm_resolve_unknown_cancelled(v_post_id) then
+    raise exception 'owner could not cancel an unknown post';
+  end if;
+end;
+$owner_cancel_unknown$;
+
+reset role;
+
+do $assert_owner_cancel_unknown$
+declare
+  v_post_id uuid := pg_catalog.current_setting('smm.test.owner_post')::uuid;
+  v_status text;
+  v_audit_count integer;
+begin
+  select status into v_status
+    from public.smm_posts
+   where id = v_post_id;
+
+  select pg_catalog.count(*)::integer
+    into v_audit_count
+    from public.smm_attempts
+   where post_id = v_post_id
+     and phase = 'recovery'
+     and outcome = 'owner_cancelled_unknown';
+
+  if v_status is distinct from 'cancelled' or v_audit_count <> 1 then
+    raise exception 'owner cancellation did not persist cancelled state and audit';
+  end if;
+end;
+$assert_owner_cancel_unknown$;
+
+-- 5. Private Storage bucket access: an anon user and an authenticated
 -- non-owner cannot see the object; the owner can see it. The fixture row is
 -- rolled back at the end of this script.
 reset role;
