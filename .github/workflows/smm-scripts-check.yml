@@ -88,6 +88,7 @@ jobs:
             tests/smm-owner-review.test.ts \
             app/api/smm/review/route.ts \
             app/api/smm/approve/route.ts \
+            app/api/smm/unknown/route.ts \
             app/admin/smm/page.tsx \
             app/admin/smm/SmmReviewClient.tsx \
             lib/smm/owner-review.ts
