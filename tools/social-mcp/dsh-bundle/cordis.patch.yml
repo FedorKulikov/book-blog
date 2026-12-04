@@ -33,4 +33,6 @@
           #  SOCIAL_PUBLISH_ENABLED     — разрешена ли сама отправка.
           SOCIAL_ENABLE_PUBLISH_TOOL: !!js process.env.SOCIAL_ENABLE_PUBLISH_TOOL
           SOCIAL_PUBLISH_ENABLED: !!js process.env.SOCIAL_PUBLISH_ENABLED
+          # Отдельный opt-in на самостоятельную публикацию только в Telegram.
+          SOCIAL_AUTOPUBLISH_TELEGRAM: !!js process.env.SOCIAL_AUTOPUBLISH_TELEGRAM
         failOnStartupError: true
