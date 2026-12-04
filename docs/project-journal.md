@@ -1086,3 +1086,7 @@ Bearer-аутентификацию, строгую проверку черно�
 - **Проверки:** GitHub Actions SMM scripts and draft ingress check — [PR run #59: success](https://github.com/FedorKulikov/book-blog/actions/runs/47290407456): node --check, offline draft ingress tests, offline owner review tests, TypeScript, ESLint и production build завершились success. SQL-тест миграции, реальные API-пробы и публикации не запускались.
 - **Что осталось:** PR #130 требует миграцию PR #129. Внешний Storage, Telegram API и VK не подключались. Автоповтор VK недоступен до реализации и отдельной проверки publisher.
 - **Публикация:** работа остаётся в ветке PR #130; Production, `main`, база, Storage, secrets и реальные публикации не затронуты.
+
+### 2026-12-04 — owner review RPC comment aligned
+
+- Уточнён комментарий в lib/smm/owner-review.ts: owner-list RPC — SECURITY DEFINER с владельцем smm_internal; DB сама проверяет auth.uid() и profiles.role='admin'. Убрано ошибочное описание SECURITY INVOKER. Поведение кода не менялось; изменение локально для ветки smm/pr6-unknown-resolution.
