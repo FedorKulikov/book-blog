@@ -1,17 +1,24 @@
 #!/usr/bin/env node
-// CLI владельца: единственный путь создать одобрение на публикацию.
-// Агент этим не пользуется — команды выполняет человек в своём терминале.
-import { approveDraft, listDrafts, readDraft, revokeDraft } from './lib/drafts.mjs'
+// CLI владельца: одобрение черновиков и разбор неопределённых результатов.
+//
+// ВАЖНО: это не граница полномочий. Команды выполняются в той же учётной записи
+// ОС, что и агент, поэтому инструмент публикации в MCP-сервере отключён по
+// умолчанию (SOCIAL_ENABLE_PUBLISH_TOOL). CLI нужен для подготовки и разбора,
+// а не как защита.
+import { approveDraft, listDrafts, readDraft, resolveUnknown, revokeDraft } from './lib/drafts.mjs'
 import { append, tail } from './lib/journal.mjs'
 
-const [command, arg] = process.argv.slice(2)
+const [command, arg, ...rest] = process.argv.slice(2)
 const owner = process.env.SOCIAL_OWNER_NAME || 'owner'
-
-function print(value) { process.stdout.write(JSON.stringify(value, null, 2) + '\n') }
+const flag = (name) => {
+  const index = rest.indexOf(`--${name}`)
+  return index === -1 ? null : (rest[index + 1] ?? null)
+}
+const print = (value) => process.stdout.write(JSON.stringify(value, null, 2) + '\n')
 
 switch (command) {
   case 'list':
-    print(listDrafts().map(({ id, platform, status, target, text, payloadHash }) => ({ id, platform, status, target, payloadHash, preview: text.slice(0, 80) })))
+    print(listDrafts().map(({ id, platform, status, target, payloadHash, imagePath, text }) => ({ id, platform, status, target, payloadHash, hasImage: Boolean(imagePath), preview: text.slice(0, 80) })))
     break
   case 'show':
     print(readDraft(arg))
@@ -21,6 +28,12 @@ switch (command) {
     break
   case 'revoke':
     print(revokeDraft(arg))
+    break
+  case 'resolve-published':
+    print(resolveUnknown(arg, 'published', { externalId: flag('id'), postUrl: flag('url'), owner }))
+    break
+  case 'resolve-absent':
+    print(resolveUnknown(arg, 'absent', { owner }))
     break
   case 'journal':
     print(tail(Number(arg) || 20))
@@ -33,8 +46,10 @@ switch (command) {
         'node owner.mjs show <draftId>',
         'node owner.mjs approve <draftId>',
         'node owner.mjs revoke <draftId>',
+        'node owner.mjs resolve-published <draftId> --id <messageId|postId> --url <ссылка>',
+        'node owner.mjs resolve-absent <draftId>',
         'node owner.mjs journal [n]',
       ],
-      note: 'Публикация включается отдельно: SOCIAL_PUBLISH_ENABLED=true в окружении MCP-сервера.',
+      note: 'Публикация включается отдельно: SOCIAL_ENABLE_PUBLISH_TOOL=true и SOCIAL_PUBLISH_ENABLED=true в окружении MCP-сервера.',
     })
 }
