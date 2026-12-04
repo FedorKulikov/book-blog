@@ -1130,3 +1130,12 @@ Bearer-аутентификацию, строгую проверку черно�
 - node --check прошёл для всех SMM .mjs; Telegram/probe offline tests — 25 passed, ingress tests — 10 passed, owner review tests — 12 passed.
 - TypeScript, ESLint и production build завершились success. ESLint оставил один warning о неиспользуемом index в owner-review UI из родительского PR #127; ошибок нет.
 - Проверены только CI и offline mocks. Внешние Telegram/VK API не вызывались.
+
+### 2026-12-04 — согласование Telegram runner с SMM Storage bucket
+
+- **Что требовалось:** устранить расхождение между Telegram runner в PR #128 и миграцией SMM в PR #129: runner ожидал bucket `smm-media`, миграция создаёт приватный bucket `smm`.
+- **Что сделано:** в `scripts/smm/publish-telegram.mjs` имя bucket заменено на `smm`; в `scripts/smm/publish-telegram.test.mjs` добавлена точная проверка bucket и пути; `docs/smm/architecture.md` синхронизирован. Изменения зафиксированы в обоих журналах.
+- **Как сделано:** изменения внесены в существующую ветку `smm/pr5-telegram-runner`, PR #128, отдельными коммитами. PR #129 и его миграция не изменялись.
+- **Проверки:** регрессионная проверка добавлена, CI нового HEAD ожидается; локальный запуск тестов не выполнялся. Реальные Storage/Telegram API и публикации не использовались.
+- **Что осталось:** PR #129 не слит, поэтому bucket в Production не создан и не проверен. Не включать publisher и не добавлять реальные secrets до отдельного согласования и успешных проверок после применения миграции.
+- **Публикация:** изменения остаются в PR #128; `main`, Production DB и Storage не затронуты.
