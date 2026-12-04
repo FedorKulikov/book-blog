@@ -4,7 +4,7 @@ import { sha256Hex } from './canonical'
 const MEDIA_BUCKET = 'smm'
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const RATE_WINDOW_SECONDS = 60
-const RATE_MAX_REQUESTS = 30
+const RATE_MAX_REQUESTS = 10
 
 type RpcError = { code?: string } | null
 
@@ -221,7 +221,13 @@ export function createSmmMediaUploadHandler(dependencies: Dependencies) {
         throw new MediaUploadError(503, 'smm_media_storage_unavailable')
       }
 
-      if (uploadResult.error) {
+      const uploaded = uploadResult.data
+      const uploadedPath = uploaded !== null &&
+        typeof uploaded === 'object' &&
+        !Array.isArray(uploaded)
+        ? (uploaded as Record<string, unknown>).path
+        : null
+      if (uploadResult.error || uploadedPath !== path) {
         throw new MediaUploadError(503, 'smm_media_storage_unavailable')
       }
 
