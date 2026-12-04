@@ -41,7 +41,7 @@ type DraftPayload = {
   scheduled_at: string
   body: string
   image: Record<string, unknown> | null
-  attachments: Array<Record<string, unknown>>
+  attachments: []
   options: Record<string, unknown>
 }
 
@@ -270,10 +270,12 @@ function validatePayload(
   }
 
   const image = payload.image === null ? null : validateMediaFile(payload.image)
-  if (!Array.isArray(payload.attachments) || payload.attachments.length > 10) {
+  if (!Array.isArray(payload.attachments)) {
     throw new RequestError(422, 'invalid_payload_attachments')
   }
-  const attachments = payload.attachments.map(validateMediaFile)
+  if (payload.attachments.length > 0) {
+    throw new RequestError(422, 'attachments_not_supported_yet')
+  }
 
   const options = requireRecord(payload.options, 'invalid_payload_options')
   const allowedOptions = platform === 'telegram'
@@ -292,7 +294,7 @@ function validatePayload(
     scheduled_at: scheduledAt,
     body,
     image,
-    attachments,
+    attachments: [],
     options,
   }
 }

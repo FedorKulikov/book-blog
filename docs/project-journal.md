@@ -1051,3 +1051,10 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [run #19: success](https://github.com/FedorKulikov/book-blog/actions/runs/47193445336).
 - Успешно прошли node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build с placeholder Supabase env.
 - Проверены только код и сборка. Схема Supabase не менялась; миграции/RPC не применялись.
+
+### 2026-12-04 — PR #126: ограничение attachments
+
+- В draft ingress закреплено единственное поддерживаемое значение attachments — пустой массив []; непустой массив возвращает 422 attachments_not_supported_yet.
+- Добавлены offline-сценарии для отказа непустого массива и успешного canonical payload с attachments: [].
+- Архитектура уточнена: файловые вложения — отдельная задача, Telegram publisher их пока не поддерживает.
+- Изменён только PR #126; без merge, production/миграций/секретов и внешних API-запросов.

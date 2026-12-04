@@ -1243,3 +1243,17 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [run #19: success](https://github.com/FedorKulikov/book-blog/actions/runs/47193445336).
 - Успешно прошли node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build с placeholder Supabase env.
 - Проверены только код и сборка. Схема Supabase не менялась; миграции/RPC не применялись.
+
+## 2026-12-04 — PR #126: запрет неподдерживаемых attachments
+
+**Задача**
+Ограничить payload только теми файлами, которые поддерживает текущий Telegram publisher.
+
+**Сделано**
+- В типе DraftPayload поле attachments зафиксировано как пустой tuple; draft ingress отклоняет непустой массив с HTTP 422 и кодом attachments_not_supported_yet.
+- Добавлены offline-тесты: attachments: [] принимается и попадает в canonical payload без изменений; непустой массив отклоняется до вызова smm_create_post.
+- docs/smm/architecture.md уточнён: файловые вложения — отдельная задача, текущий Telegram publisher их не отправляет.
+
+**Проверки и границы**
+- Изменения находятся только в существующей ветке PR #126; CI запускается на новом commit.
+- PR не слит; PR #124, migration #129, production, секреты и переменные не менялись. Telegram/VK API не вызывались.

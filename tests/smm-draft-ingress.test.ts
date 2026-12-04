@@ -160,7 +160,7 @@ test('create material calls only rate-limit and draft RPCs', async () => {
   ])
 })
 
-test('create post builds canonical payload and enforces configured target', async () => {
+test('create post accepts empty attachments and builds canonical payload', async () => {
   const { handler, calls } = makeHandler()
   const payload = telegramPayload()
   const response = await handler(request({
@@ -176,6 +176,27 @@ test('create post builds canonical payload and enforces configured target', asyn
   assert.equal(createCall.args.p_payload_canonical, canonicalizeJson(payload))
   assert.equal(createCall.args.p_platform, 'telegram')
   assert.equal(createCall.args.p_material_id, materialId)
+  assert.deepEqual(JSON.parse(createCall.args.p_payload_canonical as string).attachments, [])
+})
+
+test('non-empty attachments are rejected before create RPC', async () => {
+  const { handler, calls } = makeHandler()
+  const payload = telegramPayload()
+  payload.attachments = [{
+    path: 'smm/attachment.pdf',
+    sha256: 'a'.repeat(64),
+    bytes: 1200,
+  }]
+  const response = await handler(request({
+    operation: 'create_post',
+    materialId,
+    platform: 'telegram',
+    scheduledAt,
+    payload,
+  }))
+  assert.equal(response.status, 422)
+  assert.deepEqual(await response.json(), { error: 'attachments_not_supported_yet' })
+  assert.equal(calls.some(call => call.name === 'smm_create_post'), false)
 })
 
 test('target mismatch is rejected before create RPC', async () => {
