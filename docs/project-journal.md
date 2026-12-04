@@ -1058,3 +1058,11 @@ Bearer-аутентификацию, строгую проверку черно�
 - Добавлены offline-сценарии для отказа непустого массива и успешного canonical payload с attachments: [].
 - Архитектура уточнена: файловые вложения — отдельная задача, Telegram publisher их пока не поддерживает.
 - GitHub Actions run #87 завершился success: syntax check, offline tests, TypeScript, ESLint и production build прошли. Изменён только PR #126; без merge, production/миграций/секретов и внешних API-запросов.
+
+
+## 2026-12-04 — Сверка журналов PR #124 и PR #126
+
+- PR #126: этап с запретом непустого attachments описан в обоих журналах выше; attachments допускает только [].
+- PR #124: отдельно документированы GitHub Actions Variables/Secrets и добавлен проектный Skill book-blog-marketing для DeepSeek Harness.
+- Документы PR #124 остаются в его собственной ветке; они не перенесены в PR #126 и не меняют его base/head.
+- Ни PR не слит; production, секреты, переменные, миграции и внешняя публикация не затрагивались.
