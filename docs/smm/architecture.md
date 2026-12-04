@@ -307,16 +307,55 @@ RLS-политика чтения использует существующую 
 | smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения; вернуть тот же UUID |
 | smm_list_owner_drafts() | authenticated | только owner/admin: вернуть максимум 100 черновиков для интерфейса проверки; не принимать user_id |
 | smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
-| smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить одну одобренную и наступившую по времени публикацию |
-| smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease |
-| smm_finish_published(...) | service_role | записать внешний ID, ссылку и успешный результат |
-| smm_finish_failed(..., known_unsent) | service_role | failed только при доказанном отсутствии публикации |
-| smm_mark_unknown(...) | service_role | отметить неопределённый результат запроса |
-| smm_recover_expired_leases() | service_role | восстановить просроченные claimed и пометить просроченные sending как unknown |
+| smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно вернуть SETOF (0 или 1 row) с id, run_id, status, platform, scheduled_at, payload_canonical, payload_hash для одной одобренной и наступившей публикации |
+| smm_release_claim(post_id, run_id) | service_role | только для совпавшего lease и status=claimed: вернуть post в approved, очистить lease, вернуть boolean; sending не менять |
+| smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease; вернуть boolean |
+| smm_finish_published(post_id, run_id, external_id, external_url, response_hash) | service_role | записать внешний ID, ссылку и безопасный hash receipt; вернуть boolean |
+| smm_finish_failed(post_id, run_id, error_code, known_unsent) | service_role | failed только если known_unsent=true и запрос заведомо не мог быть отправлен; вернуть boolean |
+| smm_mark_unknown(post_id, run_id, reason) | service_role | отметить sending как unknown при неоднозначном внешнем результате; вернуть boolean |
+| smm_recover_expired_leases() | service_role | expired claimed → approved; expired sending → unknown; вернуть количество обработанных leases |
 | smm_resolve_unknown_published(...) | authenticated | владелец подтверждает найденную публикацию |
 | smm_authorize_retry(post_id) | authenticated | владелец явно разрешает повтор при доказанном отсутствии публикации |
 | smm_resolve_unknown_cancelled(post_id) | authenticated | владелец отменяет неопределённую публикацию |
 
+
+
+### Telegram publisher runner (код PR #128, публикация выключена)
+
+- Скрипт scripts/smm/publish-telegram.mjs обрабатывает не более одной задачи за запуск.
+  Он вызывает восстановление lease, атомарно claims одну наступившую одобренную
+  Telegram-публикацию, сверяет run_id/status/platform, canonical JSON и payload_hash,
+  числовой chat_id с allowlist, schedule и параметры.
+- До перехода в sending он скачивает изображение из приватного bucket smm, созданного миграцией SMM-очереди,
+  сначала проверяет объявленный Blob size, затем фактический размер и SHA-256 байтов.
+  Допускаются только JPEG/PNG. Для первого этапа поддерживается текст или один image;
+  произвольные attachments отклоняются как known-unsent, а не игнорируются.
+- Только после preflight runner вызывает smm_start_sending. Если transition RPC
+  вернул false, отправка не начинается; claim освобождается. Если ответ transition
+  потерян, runner тоже не отправляет сообщение: lease recovery различит claimed и
+  sending, последнее безопасно станет unknown.
+- В Telegram вызывается только sendMessage или sendPhoto. На успехе сохраняются
+  external_id, внешний URL (если есть username канала) и hash безопасного receipt.
+  Токен Bot API находится в URL по требованиям Telegram, поэтому URL и сырые ошибки
+  никогда не логируются.
+- Однозначный 4xx отказ — failed/known-unsent; timeout, network error, 5xx,
+  invalid receipt и ошибка сохранения успешного receipt — unknown. Ни один исход
+  не запускает автоматический повтор отправки. Unknown требует ручного решения
+  владельца.
+- GitHub Actions workflow smm-telegram-publish.yml запускается по расписанию каждые
+  5 минут или вручную с отдельным подтверждением, но выполняет задачу только на main,
+  в environment smm-production и при Repository Variable
+  SMM_TELEGRAM_PUBLISH_ENABLED=true. В workflow нет pull_request trigger; секреты не
+  доступны fork/PR workflow. По умолчанию переменная не задана — отправка выключена.
+- Требуемые environment secrets: SUPABASE_URL, SUPABASE_SMM_RUNNER_SECRET_KEY,
+  TELEGRAM_BOT_TOKEN; Repository/Environment variable: SMM_TELEGRAM_CHAT_ID,
+  SMM_TELEGRAM_PUBLISH_ENABLED. Значения не хранятся в репозитории и в этот PR
+  не добавляются.
+- API Bot Limits для выбранных методов: sendMessage text 1–4096 символов;
+  sendPhoto caption 0–1024 символа, photo upload не более 10 MB. Скрипт использует
+  link_preview_options, не задаёт parse_mode и не интерпретирует HTML/Markdown.
+  Источник: https://core.telegram.org/bots/api#sendmessage и
+  https://core.telegram.org/bots/api#sendphoto.
 
 ### HTTP-контракт draft ingress (код PR #126, БД ещё не установлена)
 
