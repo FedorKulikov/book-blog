@@ -51,6 +51,7 @@ beforeEach(async () => {
   process.env.VK_GROUP_DOMAIN = 'bukleb'
   delete process.env.SOCIAL_PUBLISH_ENABLED
   delete process.env.SOCIAL_ENABLE_PUBLISH_TOOL
+  delete process.env.SOCIAL_AUTOPUBLISH_TELEGRAM
   imageSource = join(inbox, 'cover.png')
   writeFileSync(imageSource, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))
   m = {
@@ -175,10 +176,39 @@ describe('4. Preflight и состояния', () => {
   })
 })
 
+describe('4a. Явная автономная публикация Telegram', () => {
+  it('публикует Telegram-черновик без поштучного одобрения только при двух явных флагах', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Готовый пост для @bukleb' })
+    assert.equal(m.drafts.approvalState(draft.id), null)
+    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
+    process.env.SOCIAL_AUTOPUBLISH_TELEGRAM = 'true'
+    const fetchImpl = makeRouter()
+    const result = await m.drafts.publishDraft(draft.id, fetchImpl)
+    assert.equal(result.status, 'published')
+    assert.equal(result.postUrl, 'https://t.me/bukleb/777')
+    assert.equal(fetchImpl.calls.filter((c) => c.url.includes('/sendMessage')).length, 1)
+  })
+
+  it('не отключает требование одобрения для VK', async () => {
+    const draft = m.drafts.createDraft({ platform: 'vk', text: 'VK-пост' })
+    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
+    process.env.SOCIAL_AUTOPUBLISH_TELEGRAM = 'true'
+    const fetchImpl = makeRouter()
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl), /publish_requires_owner_approval/)
+    assert.equal(fetchImpl.calls.length, 0)
+  })
+
+  it('автопубликация Telegram всё равно требует общего сетевого выключателя', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Готовый пост' })
+    process.env.SOCIAL_AUTOPUBLISH_TELEGRAM = 'true'
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, makeRouter()), /publish_disabled/)
+  })
+})
+
 describe('5. Бандл DSH: переменные окружения', () => {
   it('передаёт оба флага и каталог изображений, публикация не включена', () => {
     const patch = readFileSync('tools/social-mcp/dsh-bundle/cordis.patch.yml', 'utf8')
-    for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHANNEL_ID', 'VK_ACCESS_TOKEN', 'VK_GROUP_ID', 'VK_GROUP_DOMAIN', 'SOCIAL_STATE_DIR', 'SOCIAL_MEDIA_INBOX', 'SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED']) {
+    for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHANNEL_ID', 'VK_ACCESS_TOKEN', 'VK_GROUP_ID', 'VK_GROUP_DOMAIN', 'SOCIAL_STATE_DIR', 'SOCIAL_MEDIA_INBOX', 'SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED', 'SOCIAL_AUTOPUBLISH_TELEGRAM']) {
       assert.ok(patch.includes(name), `нет переменной ${name}`)
     }
     assert.ok(!/SOCIAL_PUBLISH_ENABLED:\s*['"]?true/.test(patch), 'публикация не должна быть включена в бандле')
