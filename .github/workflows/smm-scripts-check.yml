@@ -82,7 +82,7 @@ jobs:
             lib/smm/draft-ingress.ts \
             lib/smm/media-upload.ts \
             lib/supabase/smm-admin.ts \
-            tests/smm-draft-ingress.test.ts
+            tests/smm-draft-ingress.test.ts \
             tests/smm-media-upload.test.ts
 
       - name: Production build
