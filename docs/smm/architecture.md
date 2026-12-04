@@ -1,0 +1,520 @@
+# SMM-система «Хлеба и букв» — архитектура (вариант A)
+
+Проектируемая система органического продвижения: подготовка материалов, одобрение
+каждой публикации владельцем, публикация через GitHub Actions, контроль результата
+и отчётность.
+
+**Статус на 3 декабря 2026 года:** это архитектурная спецификация, а не реализация.
+Таблиц SMM, миграций, RLS-политик, API-маршрута, токенов и публикационных workflow
+пока нет. PR #124 меняет только документацию и workflow проверки синтаксиса SMM-скриптов.
+
+Telegram — целевая первая площадка для автоматизации после отдельного теста публикации.
+VK пока остаётся ручным каналом: право вызова wall.post ключом сообщества документально
+не подтверждено.
+
+## 1. Границы доверия и роли
+
+| Участник | Учётные данные | Разрешённые действия | Запрещённые действия |
+|---|---|---|---|
+| Агент DSH | только SMM_DRAFT_TOKEN в credentials DSH | подготовить материал, создать/изменить черновик через /api/smm/drafts | одобрять, публиковать, читать ключи Supabase, выполнять прямой SQL |
+| Серверный маршрут сайта | отдельный Supabase Secret API Key в серверном окружении | проверить SMM_DRAFT_TOKEN и вызвать только draft-функции | отдавать Supabase Secret API Key агенту или клиенту |
+| Владелец | сессия Supabase Auth, роль admin в защищённом profiles.role | просмотреть черновики, одобрить конкретную публикацию, разрешить ручной повтор unknown, отменить | менять уже одобренный payload без нового одобрения |
+| GitHub Actions runner | отдельный Supabase Secret API Key и токен целевой площадки из Environment smm-production | получить одобренную задачу, отправить её и зафиксировать результат | создавать/одобрять черновики, менять payload или поля одобрения |
+| Внутренняя роль БД smm_internal | NOLOGIN, без BYPASSRLS, без внешнего ключа | выполнять строго ограниченные внутренние функции | использоваться как API-роль, иметь вход по паролю или токен |
+
+**Агент не получает Supabase API key.** DSH хранит только отдельный токен SMM_DRAFT_TOKEN.
+Маршрут /api/smm/drafts проверяет его на сервере, ограничивает частоту запросов,
+размер тела и допустимую схему входных данных. Секрет сравнивается способом,
+не раскрывающим время сравнения; значения токенов не попадают в логи.
+
+### SQL-роль и API key — разные понятия
+
+- service_role — встроенная роль PostgreSQL с атрибутом BYPASSRLS.
+- Supabase Secret API Key вида sb_secret_... — ключ приложения для серверных запросов;
+  он авторизует запросы через роль service_role. Это не отдельная SQL-роль и не ключ
+  с выборочными правами на конкретные функции.
+- Secret API Key обходит RLS. Поэтому RLS сама по себе не защищает таблицы от запроса
+  с таким ключом. До проверки RLS PostgreSQL проверяет обычные GRANT; отсутствие
+  табличного GRANT даёт отказ и для service_role.
+- Использовать новые Secret API Keys, а не создавать новую зависимость от legacy
+  service_role JWT key. Официальное описание: https://supabase.com/docs/guides/getting-started/api-keys
+  и https://supabase.com/docs/guides/getting-started/migrating-to-new-api-keys
+- По отдельному Secret API Key на серверный компонент (сайт и GitHub runner) удобно
+  для независимой ротации. Но такие ключи всё равно отображаются в одну роль
+  service_role и сами по себе не создают разные SQL-права.
+- SMM_DRAFT_TOKEN — отдельный маршрутный секрет, не Supabase Secret API Key.
+  Он хранится в credentials DSH; ключ Supabase хранится только на сервере сайта
+  и в GitHub Environment smm-production соответственно.
+
+Важное следствие: Secret API Key — привилегированный ключ с широким доступом и
+BYPASSRLS. Его нельзя считать «узким» только потому, что он отдельный. Ограничение
+достигается закрытыми табличными правами, набором разрешённых RPC-функций и тем,
+что агенту не передаётся сам ключ.
+
+## 2. Модель данных
+
+Четыре таблицы в схеме public. Это проектируемая схема; до отдельного согласия владельца
+ни одна таблица или миграция не создаётся.
+
+~~~text
+smm_materials
+  id uuid primary key
+  slug text unique not null
+  title text not null
+  brief text
+  sources jsonb not null default []
+  status text not null check in ('draft','archived')
+  created_at timestamptz
+  updated_at timestamptz
+
+smm_posts
+  id uuid primary key
+  material_id uuid not null references public.smm_materials(id)
+  platform text not null check in ('telegram','vk')
+  scheduled_at timestamptz not null
+  payload_canonical text not null
+  payload_hash text not null
+  status text not null check in (
+    'draft','approved','claimed','sending','published','failed','unknown','cancelled'
+  )
+  approved_by uuid references auth.users(id)
+  approved_at timestamptz
+  retry_authorized_by uuid references auth.users(id)
+  retry_authorized_at timestamptz
+  idempotency_key text not null unique
+  run_id text
+  claimed_at timestamptz
+  lease_expires_at timestamptz
+  sending_started_at timestamptz
+  attempts integer not null default 0
+  external_id text
+  post_url text
+  last_error text
+  created_at timestamptz
+  updated_at timestamptz
+  unique (material_id, platform)
+  unique (platform, payload_hash)
+
+smm_attempts
+  id uuid primary key
+  post_id uuid not null references public.smm_posts(id)
+  run_id text
+  phase text check in ('claim','sending','finish','recovery')
+  started_at timestamptz
+  finished_at timestamptz
+  http_status integer
+  api_error text
+  outcome text
+
+smm_receipts
+  id uuid primary key
+  platform text not null
+  external_id text not null
+  payload_hash text
+  received_at timestamptz not null
+  raw jsonb
+  unique (platform, external_id)
+~~~
+
+Частичный уникальный индекс для external_id создаётся отдельной командой, а не
+внутри определения таблицы:
+
+~~~sql
+CREATE UNIQUE INDEX smm_posts_platform_external_id_uidx
+  ON public.smm_posts (platform, external_id)
+  WHERE external_id IS NOT NULL;
+~~~
+
+### Решения модели
+
+- Одобрение хранится только в smm_posts. У smm_materials нет approved_by и approved_at:
+  один материал может иметь отдельные тексты для Telegram и VK, каждый проверяется отдельно.
+- smm_materials.status имеет только draft и archived. Материал не «одобряется» как целое.
+  Claim разрешён, если связанный материал не archived.
+- В smm_posts нет отдельных полей body, payload jsonb или image_path. Единственный источник
+  содержимого публикации — payload_canonical.
+- platform и scheduled_at продублированы отдельными колонками для фильтрации очереди.
+  Их значения обязаны совпадать с platform и scheduled_at внутри payload_canonical.
+- В payload_canonical хранится полный конверт публикации: площадка, числовой адресат,
+  текст, сведения об изображении и вложениях, параметры публикации и согласованное
+  время размещения.
+- Идентификатор адресата обязателен и числовой: Telegram chat_id или ID сообщества VK.
+  Username может храниться как справочная подпись, но не используется для маршрутизации.
+- Изображение и каждый файл вложения содержат относительный путь в приватном Storage,
+  SHA-256 фактического файла и размер в байтах. Путь сам по себе не защищает от подмены.
+- Список разрешённых адресатов дополнительно задаётся в серверной конфигурации.
+  Раннер сравнивает ID из одобренного payload с TELEGRAM_CHAT_ID или VK_GROUP_ID
+  из smm-production. Перенос в другой канал/сообщество требует нового одобрения.
+- Для дедупликации действуют три ограничения: unique(material_id, platform),
+  unique(idempotency_key) и unique(platform, payload_hash). Это дополнение к проверкам
+  в коде, не их замена.
+- idempotency_key вычисляется БД из идентификатора материала, площадки и payload_hash.
+  Для Telegram он не заменяет ручную обработку неопределённого результата. Параметр VK guid
+  можно использовать только после подтверждения его формата и поведения отдельным тестом.
+
+## 3. payload_canonical и SHA-256
+
+payload_canonical — одна каноническая JSON-строка. Поле payload jsonb не хранится.
+Пример структуры (идентификатор адресата ниже условный):
+
+~~~json
+{
+  "platform": "telegram",
+  "addressee": {
+    "chat_id": -1001234567890,
+    "chat_username": "bukleb"
+  },
+  "scheduled_at": "2026-12-04T10:00:00Z",
+  "body": "Книги для долгих зимних вечеров",
+  "image": {
+    "path": "smm/2026-12-04-dekabr.jpg",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "bytes": 184320
+  },
+  "attachments": [],
+  "options": {
+    "link_preview": true,
+    "disable_notification": false
+  }
+}
+~~~
+
+Для VK структура addressee и options отличается, но принцип тот же: адресат,
+содержимое и все параметры, влияющие на публикацию, находятся в каноническом конверте.
+
+### Канонизация
+
+1. Объекты сериализуются рекурсивно. Ключи сортируются по числовому порядку Unicode
+   code point, а не через localeCompare и не через локаль среды.
+2. Строки кодируются в UTF-8. Не-ASCII символы, включая кириллицу, не превращаются
+   в последовательности \uXXXX. Экранируются кавычки, обратная косая черта и управляющие
+   символы U+0000–U+001F по JSON; пробел, слеш и обычная кириллица дополнительно
+   не экранируются.
+3. Unicode-нормализация автоматически не выполняется: последовательности code point
+   считаются разными данными и дают разные хеши.
+4. Числа — только безопасные целые JavaScript Number. Дробные значения и -0 запрещены.
+   Времена и даты передаются строками ISO 8601 UTC.
+5. Порядок элементов массивов сохраняется. Отсутствующий ключ и ключ со значением []
+   различаются.
+6. Между JSON-токенами нет пробелов.
+
+Node.js формирует canonical string из проверенного объекта. Серверный маршрут и раннер
+должны использовать один общий модуль канонизации и одни тестовые фикстуры. Нельзя
+принимать от агента произвольную пару «объект + _canonical» без проверки их соответствия.
+
+PostgreSQL 17 имеет встроенную функцию pg_catalog.sha256(bytea); для этого хеширования
+не требуется pgcrypto. Хеш считается от точных UTF-8 байтов canonical string:
+
+~~~sql
+encode(
+  pg_catalog.sha256(convert_to(payload_canonical, 'UTF8')),
+  'hex'
+)
+~~~
+
+В smm_posts действует CHECK: payload_hash равен SHA-256 от payload_canonical.
+БД также проверяет, что строка разбирается как JSON и что platform/scheduled_at внутри
+конверта совпадают с индексируемыми колонками. Тестовые фикстуры обязаны подтвердить
+одинаковый результат Node.js и PostgreSQL.
+
+### Проверка перед одобрением и перед отправкой
+
+- Маршрут создания черновика валидирует объект по схеме и сам формирует canonical string.
+- БД проверяет JSON-синтаксис, platform, scheduled_at и hash.
+- smm_approve_post(p_post_id) не принимает payload и не принимает новый текст.
+  Функция одобряет уже сохранённое содержимое и записывает approved_by/approved_at.
+- После одобрения draft-функции больше не могут менять запись: UPDATE разрешён только
+  при status='draft'; прямой DML у API-ролей отозван.
+- Раннер повторно проверяет canonical string, payload_hash, числовой адресат из allowlist
+  и фактические байты каждого файла. Для изображения и каждого вложения он читает файл
+  из приватного Storage, вычисляет SHA-256 и сравнивает с хешем в canonical payload.
+- Несовпадение любого элемента — адресата, текста, параметра, пути/хеша файла или времени —
+  означает отказ без отправки и переход в failed с классифицированной локальной ошибкой.
+  После одобрения любое содержательное изменение требует нового draft и нового одобрения.
+
+## 4. Права таблиц, RLS и функции
+
+Все четыре таблицы находятся в public, поэтому в миграции для каждой включается RLS.
+Права на строки и права на таблицу — разные уровни; оба должны быть явно определены.
+
+### Табличные права
+
+- anon: нет доступа к SMM-таблицам.
+- authenticated: только SELECT для владельца/администратора по RLS; нет INSERT, UPDATE, DELETE.
+- service_role: нет прямого SELECT/INSERT/UPDATE/DELETE на SMM-таблицы. Наличие BYPASSRLS
+  не даёт отсутствующий SQL GRANT.
+- public: все прямые права отозваны.
+- Внутренние функции получают только те табличные права, которые нужны для конкретных
+  операций. Ни один API-клиент не получает прямой DML.
+
+RLS-политика чтения использует существующую защищённую роль из public.profiles.role
+и auth.uid(). Для SMM-операций одобрять может только владелец с role='admin'.
+Не использовать user_metadata или другие редактируемые пользователем JWT claims
+как источник полномочий. Поля роли должны оставаться защищёнными существующей моделью
+доступа проекта.
+
+### Внутренние и публичные функции
+
+- Внутренние функции размещаются в непубличной схеме private, которая не добавляется
+  в exposed schemas Supabase Data API.
+- Внутренние функции, которым нужен контролируемый DML, принадлежат отдельной роли
+  smm_internal NOLOGIN NOINHERIT без BYPASSRLS. У неё нет пароля, API key и клиентского
+  способа входа; ей выдаются только минимальные права на четыре SMM-таблицы и чтение
+  роли владельца. Политики RLS для smm_internal ограничены этими таблицами.
+- Внутренние функции используют SECURITY DEFINER только там, где необходим контролируемый
+  доступ к таблицам. У каждой: SET search_path = pg_catalog, pg_temp, полные имена
+  объектов public/private, отсутствие динамического SQL из пользовательского ввода.
+- Публичные RPC-обёртки находятся в public, используют SECURITY INVOKER и вызывают
+  внутреннюю функцию. Каждая обёртка имеет REVOKE EXECUTE FROM PUBLIC/anon и GRANT
+  только конкретной роли. В public не создаются широко доступные SECURITY DEFINER API.
+- Для уже созданных private-функций выполняется REVOKE EXECUTE FROM PUBLIC и выдача
+  минимальных прав нужным ролям. Дополнительно задаётся ALTER DEFAULT PRIVILEGES IN SCHEMA
+  private REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, чтобы новые функции не становились
+  доступными по умолчанию.
+- Создание/изменение/одобрение/claim/finish выполняются только функциями; прямые DML
+  права API-ролей на таблицы остаются отозванными.
+- Каждая owner-функция сама проверяет auth.uid() и существующую защищённую роль admin.
+  Нельзя считать имя вызываемой функции или сам факт authenticated достаточным доказательством
+  полномочий.
+
+Официальные ориентиры:
+- Supabase API keys: https://supabase.com/docs/guides/getting-started/api-keys
+- Supabase RLS: https://supabase.com/docs/guides/database/postgres/row-level-security
+- Supabase PostgreSQL roles: https://supabase.com/docs/guides/database/postgres/roles
+- PostgreSQL 17 binary string functions: https://www.postgresql.org/docs/17/functions-binarystring.html
+- PostgreSQL 17 function security: https://www.postgresql.org/docs/17/perm-functions.html
+
+### Контракт функций
+
+Внутренние реализации находятся в private; публичные SECURITY INVOKER-обёртки доступны
+только соответствующей роли.
+
+| Публичная операция | Роль | Поведение |
+|---|---|---|
+| smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft |
+| smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft |
+| smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения |
+| smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
+| smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить одну одобренную и наступившую по времени публикацию |
+| smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease |
+| smm_finish_published(...) | service_role | записать внешний ID, ссылку и успешный результат |
+| smm_finish_failed(..., known_unsent) | service_role | failed только при доказанном отсутствии публикации |
+| smm_mark_unknown(...) | service_role | отметить неопределённый результат запроса |
+| smm_recover_expired_leases() | service_role | восстановить просроченные claimed и пометить просроченные sending как unknown |
+| smm_resolve_unknown_published(...) | authenticated | владелец подтверждает найденную публикацию |
+| smm_authorize_retry(post_id) | authenticated | владелец явно разрешает повтор при доказанном отсутствии публикации |
+| smm_resolve_unknown_cancelled(post_id) | authenticated | владелец отменяет неопределённую публикацию |
+
+### Создание черновиков
+
+1. Агент обращается к POST /api/smm/drafts с SMM_DRAFT_TOKEN.
+2. Маршрут проверяет токен, rate limit, размер запроса, обязательные поля, допустимые
+   площадки, схему payload и пути вложений.
+3. Маршрут формирует canonical string сам, не доверяя присланному агентом хешу.
+4. Серверный Supabase Secret API Key используется только на сервере для вызова
+   smm_create_material, smm_create_post или smm_update_draft.
+5. smm_update_draft изменяет только записи со status='draft'. Для approved/sending/
+   published/unknown/failed/cancelled функция возвращает отказ.
+6. В DSH не возвращаются и не логируются Supabase Secret API Key, Telegram/VK токены,
+   внутренние RPC-ошибки с секретными фрагментами или данные чужих пользователей.
+
+Путь создания — сначала материал со status=draft, затем отдельная строка smm_posts
+для каждой площадки. Один материал может иметь Telegram post и VK post; их payload
+и одобрения независимы.
+
+## 5. Машина состояний, lease и неопределённый результат
+
+~~~text
+draft → approved → claimed → sending → published
+                                  ├──→ failed
+                                  └──→ unknown
+
+claimed + lease истёк → approved
+sending + lease истёк → unknown
+
+unknown → published       (владелец нашёл публикацию)
+unknown → approved        (владелец доказал отсутствие и явно разрешил повтор)
+unknown → cancelled       (владелец отменил)
+~~~
+
+- approved → claimed выполняется атомарно через SELECT FOR UPDATE SKIP LOCKED.
+  Условие claim: status='approved', approved_by/approved_at не NULL, связанный
+  material.status <> 'archived', scheduled_at <= now(), payload_hash совпадает
+  с хешем payload_canonical, retry_authorized_by/at заполнены, если это разрешённый повтор.
+- claimed означает, что задание получено, но HTTP-запрос к площадке ещё не отправлялся.
+  Истечение lease в этом состоянии можно безопасно вернуть в approved.
+- sending устанавливается непосредственно перед HTTP-запросом, отдельной функцией,
+  проверяющей post_id, run_id и lease_expires_at > now().
+- После перехода в sending сетевой таймаут, разрыв соединения или 5xx могут означать,
+  что площадка уже приняла запрос. Такой результат всегда unknown, а не failed.
+- failed используется только если отправка точно не состоялась: локальная проверка
+  payload/адресата/файла не прошла или площадка вернула однозначный отказ до принятия.
+  Не выполнять слепой повтор failed без отдельной логики и решения владельца.
+- unknown не возвращается в очередь автоматически. Владелец выбирает published,
+  authorize_retry или cancelled; если доказательств нет, запись остаётся unknown.
+
+### Атомарный claim
+
+Функция блокирует одну подходящую строку через FOR UPDATE SKIP LOCKED и переводит
+её в claimed в одной транзакции. Два параллельных раннера не получают одну публикацию.
+В claim дополнительно сверяются одобрение конкретного smm_posts, статус материала,
+platform, расписание, retry authorization и hash.
+
+### Восстановление lease
+
+Для claimed функция восстановления до очистки run_id сохраняет исходные id и run_id
+из CTE expired, переводит строки в approved, очищает lease и добавляет запись аудита
+в smm_attempts с исходным run_id.
+
+Для sending истёкший lease переводит строку в unknown и добавляет запись аудита.
+Автоматического повтора нет. Функция запускается cron из публикационного workflow
+или отдельного защищённого расписания; параллельные восстановления защищены блокировкой
+строк и ограничением concurrency.
+
+### Разбор unknown
+
+- Публикация найдена: владелец сохраняет external_id/post_url, статус становится published.
+- Подтверждено, что публикации не было: владелец вызывает smm_authorize_retry;
+  сохраняются retry_authorized_by и retry_authorized_at, статус возвращается в approved.
+  Следующий claim требует непустые поля разрешения.
+- Невозможно установить результат: оставить unknown или отменить. Автоматический
+  переход unknown → approved запрещён.
+
+## 6. Telegram: публикация и подтверждение
+
+Первая автоматизируемая площадка после отдельного теста в закрытом канале.
+
+- sendMessage/sendPhoto возвращают Message с message_id. При успешном ответе runner
+  немедленно сохраняет external_id, post_url, дату и запись smm_attempts.
+- Ссылка публичного канала формируется как https://t.me/<username>/<message_id>.
+  Формат приватного канала https://t.me/c/<internal_id>/<message_id> проверяется
+  на тестовом объекте до внедрения.
+- Bot API не предоставляет чтение всей истории канала и обычную статистику просмотров.
+  Исторические публикации берутся из журнала/сайта; переходы измеряются через UTM
+  и аналитику сайта.
+- getUpdates или channel_post update могут быть дополнительной квитанцией, но не
+  заменяют сохранение прямого ответа sendMessage/sendPhoto. Если результат запроса
+  неизвестен, запись остаётся unknown до ручной проверки.
+- Токен Telegram Bot API передаётся в URL-пути API по устройству Bot API. Поэтому
+  скрипты не выводят полный URL, исключают его из логов ошибок и не сохраняют ответ,
+  содержащий секретные фрагменты.
+
+## 7. VK
+
+Автоматизация не включена и не обещается.
+
+Документация wall.post на дату проверки указывает ключ пользователя; ключ сообщества
+для этого метода не подтверждён. Implicit Flow отключён. Чтение стены через wall.get
+не доказывает право публикации.
+
+Проверка ключа сообщества в закрытой тестовой группе — отдельный write-тест wall.post
+и требует отдельного разрешения владельца. При отказе VK автоматизация остаётся
+ручной. Не использовать неофициальные OAuth-обходы или чужие пользовательские токены.
+
+partnerStats — отдельная проба доступности статистики, её доступ, параметры и права
+не считаются подтверждёнными до успешной read-only проверки. Не заменять её
+предположением о доступности stats.get; дата отключения legacy stats.get (7 декабря
+2026 по документации, проверенной 3 декабря) требует повторной проверки перед запуском.
+
+## 8. GitHub Actions, секреты и публичный репозиторий
+
+Репозиторий публичный: workflow-логи видны посторонним. Секреты не печатаются;
+в выводе только post_id, platform, external_id, статус, run_id и безопасный код ошибки.
+
+Публикационный workflow (PR-5):
+- триггеры только schedule и workflow_dispatch;
+- job запускается только для refs/heads/main и при
+  vars.SMM_TELEGRAM_PUBLISH_ENABLED == 'true';
+- permissions: contents: read;
+- concurrency group smm-publish, cancel-in-progress: false;
+- checkout с persist-credentials: false;
+- сторонние Actions закрепляются по полному 40-символьному SHA;
+- используется GitHub Environment smm-production;
+- не использовать pull_request, pull_request_target или push для workflow,
+  который имеет доступ к публикационным токенам.
+
+### Переменные GitHub Actions
+
+Переменные должны быть созданы как **Actions Variables**, а не как Secrets:
+Settings → Secrets and variables → Actions → Variables.
+
+| Variable | Назначение |
+|---|---|
+| SMM_TELEGRAM_PUBLISH_ENABLED | Предохранительный флаг запуска; workflow проверяет именно vars.SMM_TELEGRAM_PUBLISH_ENABLED |
+| SMM_TELEGRAM_CHAT_ID | Идентификатор целевого Telegram-чата; workflow передаёт его как vars.SMM_TELEGRAM_CHAT_ID |
+
+Обе переменные не являются учётными данными. Особенно важно не создавать
+SMM_TELEGRAM_PUBLISH_ENABLED только в Secrets: выражение job.if читает vars.*,
+поэтому при отсутствии Actions Variable условие будет ложным и job будет
+пропущен без публикации. Сам флаг остаётся выключенным до отдельного решения
+владельца; документация не включает его автоматически.
+
+### Секреты и места их хранения
+
+Секреты разделены по компонентам и не должны копироваться между ними:
+
+| Secret | Где хранить | Кто использует |
+|---|---|---|
+| TELEGRAM_BOT_TOKEN | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher |
+| SUPABASE_URL | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher |
+| SUPABASE_SMM_RUNNER_SECRET_KEY | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher; отдельный ключ runner |
+| SUPABASE_SMM_SECRET_KEY | Серверные environment variables сайта в Layero | Только серверный маршрут /api/smm/drafts |
+| SMM_DRAFT_TOKEN | Credentials в DeepSeek Harness (DSH) | Только агент DSH для обращения к /api/smm/drafts |
+
+SUPABASE_SMM_SECRET_KEY и SUPABASE_SMM_RUNNER_SECRET_KEY — разные ключи
+для разных компонентов. Привилегированный ключ сайта не передаётся агенту;
+DSH получает только SMM_DRAFT_TOKEN. SMM_DRAFT_TOKEN не является GitHub Actions
+secret и не должен передаваться runner. Не добавлять реальные значения в Git,
+логи, issue или PR.
+
+### GitHub Environment smm-production
+
+Environment должен называться строго smm-production и разрешать deployments
+только из main. **Required reviewers не настраивать**: при обязательном ручном
+подтверждении GitHub задержит job, ожидающий доступ к Environment; расписание
+не сможет выполнять автоматический запуск без такого подтверждения.
+
+Одобрение каждой публикации выполняется владельцем в SMM-очереди сайта
+(запись smm_posts), а не через GitHub Environment reviewers. Environment
+защищает доступ к секретам runner, но не заменяет прикладное одобрение публикации.
+
+GitHub runner получает только необходимые ему env-переменные в шаге публикации.
+Не передавать секреты в шаги, запускающие сторонний код. Никогда не писать в лог
+Telegram Bot Token, VK Access Token, Supabase Secret API Key, SMM_DRAFT_TOKEN,
+полный URL Bot API, полный текст черновика или содержимое загруженных файлов.
+
+## 9. Read-only пробы API
+
+Фактические методы и коды результата описаны в docs/smm/api-probe.md.
+Пробы не публикуют и не изменяют данные. Read-only успех не считается доказательством
+права публикации.
+
+## 10. Последовательность реализации
+
+1. PR-1 — архитектура, протокол API-проб и syntax-check workflow.
+2. PR-2 — read-only скрипты Telegram/VK; синтаксис проверяется workflow из базы PR-1.
+3. Отдельное согласование владельца схемы, модели ролей, grants/RLS и миграции.
+4. PR-3 — миграция в тестовой/локальной среде, SQL-тесты ролей, RLS, функций,
+   дедупликации, одобрения, lease и восстановления. В production ничего не применять
+   до отдельного разрешения.
+5. PR-4 — Telegram runner с dry-run по умолчанию, секретами Environment и проверкой
+   только approved публикаций.
+6. Отдельное разрешение и один тест sendMessage в закрытый тестовый Telegram-канал.
+7. PR-5 — квитанции/разбор unknown и отчёт.
+8. VK — отдельная ветка работ только при успешном read-only и одобренном write-тесте.
+
+## 11. Открытые решения до миграции
+
+- Проверить точную реализацию non-login роли smm_internal, её RLS-политики и grants
+  на PostgreSQL 17 в disposable/local окружении.
+- Подтвердить физическую схему хранения media/attachments в приватном Storage bucket,
+  лимиты размеров и допустимые MIME-типы.
+- Подтвердить существующий admin-предикат через public.profiles.role и auth.uid()
+  в SQL-тесте; не полагаться на клиентскую проверку.
+- Выбрать срок lease и порог ручного рассмотрения после failed.
+- Проверить формат ссылки приватного Telegram-канала тестом.
+- Проверить partnerStats по реальному read-only ключу и актуальным параметрам.
+- Подтвердить схему и RLS отдельным решением владельца.
+
+До этих решений PR-1 остаётся документацией. Нет таблиц, миграций, RLS, секретов,
+API-маршрута, реальных запросов к платформам или публикаций.

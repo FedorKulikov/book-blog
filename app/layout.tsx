@@ -20,6 +20,16 @@ const inter = Inter({
   display: 'swap',
 })
 
+// Ссылки на внешние каналы появляются в футере только тогда, когда заданы
+// переменные окружения. Пока каналы не подтверждены, в разметке нет ни одной
+// фиктивной ссылки: пустой список — блок не рендерится.
+const socialLinks = [
+  ['Telegram', process.env.NEXT_PUBLIC_TELEGRAM_URL],
+  ['ВКонтакте', process.env.NEXT_PUBLIC_VK_URL],
+  ['YouTube', process.env.NEXT_PUBLIC_YOUTUBE_URL],
+  ['TikTok', process.env.NEXT_PUBLIC_TIKTOK_URL],
+].filter(([, url]) => Boolean(url)) as [string, string][]
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   icons: {
@@ -141,6 +151,24 @@ export default function RootLayout({
                 <Link href="/support" className="transition-colors hover:text-emerald-dark">Поддержка</Link>
                 <Link href="/about" className="transition-colors hover:text-emerald-dark">О проекте</Link>
               </nav>
+              {socialLinks.length > 0 && (
+                <nav
+                  aria-label="Мы в соцсетях"
+                  className="mx-auto mt-3 flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 text-xs text-brown/60"
+                >
+                  {socialLinks.map(([label, url]) => (
+                    <a
+                      key={label}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="transition-colors hover:text-emerald-dark"
+                    >
+                      {label}
+                    </a>
+                  ))}
+                </nav>
+              )}
               <p className="mx-auto mt-3 max-w-7xl text-[11px] text-brown/40">© Хлеба и букв</p>
             </footer>
           </div>
