@@ -68,6 +68,12 @@ function makeHandler(options: Options = {}) {
   return { handler, ...fake }
 }
 
+function bodyBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(buffer).set(bytes)
+  return buffer
+}
+
 function imageRequest(
   bytes: Uint8Array = pngBytes,
   contentType = 'image/png',
@@ -79,7 +85,7 @@ function imageRequest(
       authorization,
       'content-type': contentType,
     },
-    body: bytes,
+    body: bodyBuffer(bytes),
   })
 }
 
@@ -216,7 +222,7 @@ test('oversized Content-Length is rejected before reading or uploading', async (
       'content-type': 'image/png',
       'content-length': String(10 * 1024 * 1024 + 1),
     },
-    body: pngBytes,
+    body: bodyBuffer(pngBytes),
   }))
   assert.equal(response.status, 413)
   assert.deepEqual(calls.map(call => call.name), ['smm_check_draft_rate_limit'])
