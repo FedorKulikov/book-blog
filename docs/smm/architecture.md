@@ -336,7 +336,8 @@ Authorization: Bearer <SMM_DRAFT_TOKEN>. Запрос содержит raw bytes
   { file: { path, sha256, bytes, mimeType } }. Для payload черновика агент копирует
   только path, sha256 и bytes; mimeType оставлен как диагностическая метаинформация.
 - Используются те же SMM_DRAFT_TOKEN, серверный SUPABASE_SMM_SECRET_KEY и атомарный
-  rate limit smm_check_draft_rate_limit (30 запросов за 60 секунд на общий токен).
+  rate limit smm_check_draft_rate_limit (media upload — максимум 10 запросов за
+  60 секунд на общий токен; для JSON draft ingress установлен отдельный cap 30).
   Ключ Supabase и права Storage агенту не передаются.
 - Ошибки Storage не раскрывают внутренний текст провайдера. Маршрут не предоставляет
   чтение, список, создание URL, удаление, произвольные ключи или доступ к другим buckets.
