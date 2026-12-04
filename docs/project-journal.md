@@ -1051,3 +1051,12 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [run #19: success](https://github.com/FedorKulikov/book-blog/actions/runs/47193445336).
 - Успешно прошли node --check, offline test:smm-draft-ingress, TypeScript, ESLint и production build с placeholder Supabase env.
 - Проверены только код и сборка. Схема Supabase не менялась; миграции/RPC не применялись.
+
+### 2026-12-04 — загрузка изображений через защищённый SMM endpoint
+
+- **Что требовалось:** закрыть разрыв в медиа-потоке — агент умел указывать Storage path и hash в payload, но не имел отдельного API для безопасной загрузки бинарного файла.
+- **Что сделано:** добавлен POST `/api/smm/media`; он принимает raw JPEG/PNG до 10 MiB, сверяет бинарную сигнатуру, считает SHA-256, создаёт случайный UUID path в приватном bucket `smm` с `upsert=false` и возвращает метаданные файла для draft payload. Повторно используется `SMM_DRAFT_TOKEN`, серверный Supabase key и DB rate-limit. Добавлены offline-тесты, npm script, CI и ESLint; обновлена архитектура и журнал.
+- **Как сделано:** отдельная ветка `smm/pr-media-upload` от PR #126. Вход не принимает произвольный путь/имя, URL, MIME вне JPEG/PNG, чтение/список/удаление. Supabase key остаётся только на сервере.
+- **Проверки:** подготовлены offline-тесты для авторизации, размера, сигнатуры/MIME, SHA-256, rate limit и ошибок Storage; CI ещё ожидается. Реальные Storage, Telegram/VK API и публикации не использовались.
+- **Что осталось:** bucket `smm` создаётся только миграцией PR #129, которая не применена. Orphan objects пока не удаляются автоматически; формат ограничен JPEG/PNG.
+- **Публикация:** работа остаётся в отдельном PR #131; `main`, Production DB/Storage, credentials и публикации не менялись.
