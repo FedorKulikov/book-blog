@@ -37,7 +37,7 @@ export const BASE_TOOLS = [
 
 export const PUBLISH_TOOL = {
   name: 'publish_draft',
-  description: 'Опубликовать одобренный черновик. Отключён по умолчанию: включается только при SOCIAL_ENABLE_PUBLISH_TOOL=true.',
+  description: 'Опубликовать черновик. Инструмент выключен по умолчанию; автономная публикация без поштучного одобрения доступна только для Telegram при явном SOCIAL_AUTOPUBLISH_TELEGRAM=true и SOCIAL_PUBLISH_ENABLED=true.',
   inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']),
 }
 
