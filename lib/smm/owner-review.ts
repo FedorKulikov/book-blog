@@ -244,7 +244,9 @@ const UTC_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})
 
 function isUtcTimestamp(value: unknown): value is string {
   if (typeof value !== 'string' || !UTC_TIMESTAMP_PATTERN.test(value)) return false
-  return Number.isFinite(new Date(value).getTime())
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 19) === value.slice(0, 19)
 }
 
 function isSafeExternalId(value: unknown): value is string {
