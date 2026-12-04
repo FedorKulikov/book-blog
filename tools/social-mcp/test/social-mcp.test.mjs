@@ -46,6 +46,7 @@ beforeEach(async () => {
   process.env.SOCIAL_MEDIA_INBOX = inbox
   process.env.TELEGRAM_BOT_TOKEN = 'test-token'
   process.env.TELEGRAM_CHANNEL_ID = '-1001234567890'
+  process.env.TELEGRAM_CHANNEL_USERNAME = 'bukleb'
   process.env.VK_ACCESS_TOKEN = 'test-vk-token'
   process.env.VK_GROUP_ID = '555'
   process.env.VK_GROUP_DOMAIN = 'bukleb'
