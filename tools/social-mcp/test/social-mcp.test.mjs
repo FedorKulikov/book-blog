@@ -208,3 +208,54 @@ describe('7. Инструменты и журнал', () => {
     assert.equal(last.nested.access_token, '[redacted]')
   })
 })
+
+describe('8. VK: сбои до и во время wall.post', () => {
+  function readyVkDraft() {
+    const draft = m.drafts.createDraft({ platform: 'vk', text: 'Пост', imagePath: imageSource })
+    m.drafts.approveDraft(draft.id, 'owner')
+    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
+    return draft
+  }
+
+  it('сбой загрузки фотографии до wall.post даёт failed, повтор без нового одобрения запрещён', async () => {
+    const draft = readyVkDraft()
+    const fetchImpl = makeRouter({
+      'https://api.vk.com/method/photos.getWallUploadServer': () => { throw new Error('upload server unreachable') },
+    })
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl))
+    assert.equal(m.drafts.readDraft(draft.id).status, 'failed')
+    assert.equal(fetchImpl.calls.filter((c) => c.url.includes('wall.post')).length, 0)
+    await assert.rejects(
+      () => m.drafts.publishDraft(draft.id, fetchImpl),
+      /publish_requires_fresh_approval|publish_state_forbidden/,
+    )
+    assert.equal(fetchImpl.calls.filter((c) => c.url.includes('wall.post')).length, 0)
+  })
+
+  it('сетевой сбой непосредственно при wall.post даёт unknown и повтор запрещён', async () => {
+    const draft = readyVkDraft()
+    const fetchImpl = makeRouter({
+      'https://api.vk.com/method/wall.post': () => { throw new Error('socket hang up') },
+    })
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl))
+    assert.equal(m.drafts.readDraft(draft.id).status, 'unknown')
+    const attempts = fetchImpl.calls.filter((c) => c.url.includes('wall.post')).length
+    assert.equal(attempts, 1)
+    await assert.rejects(() => m.drafts.publishDraft(draft.id, fetchImpl), /publish_state_forbidden/)
+    assert.equal(fetchImpl.calls.filter((c) => c.url.includes('wall.post')).length, attempts)
+  })
+})
+
+describe('9. Лимит подписи Telegram с изображением', () => {
+  it('текст длиннее 1024 символов с изображением не создаётся', () => {
+    assert.throws(
+      () => m.drafts.createDraft({ platform: 'telegram', text: 'а'.repeat(1025), imagePath: imageSource }),
+      /telegram_caption_too_long/,
+    )
+  })
+
+  it('текст ровно 1024 символа с изображением создаётся', () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'а'.repeat(1024), imagePath: imageSource })
+    assert.ok(draft.imageStoredPath)
+  })
+})
