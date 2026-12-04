@@ -208,7 +208,7 @@ describe('4a. Явная автономная публикация Telegram', ()
 
 describe('5. Бандл DSH: переменные окружения', () => {
   it('передаёт оба флага и каталог изображений, публикация не включена', () => {
-    const patch = readFileSync('tools/social-mcp/dsh-bundle/cordis.patch.yml', 'utf8')
+    const patch = readFileSync(new URL('../dsh-bundle/cordis.patch.yml', import.meta.url), 'utf8')
     for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHANNEL_ID', 'VK_ACCESS_TOKEN', 'VK_GROUP_ID', 'VK_GROUP_DOMAIN', 'SOCIAL_STATE_DIR', 'SOCIAL_MEDIA_INBOX', 'SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED', 'SOCIAL_AUTOPUBLISH_TELEGRAM']) {
       assert.ok(patch.includes(name), `нет переменной ${name}`)
     }
