@@ -421,22 +421,65 @@ partnerStats — отдельная проба доступности стати
 Репозиторий публичный: workflow-логи видны посторонним. Секреты не печатаются;
 в выводе только post_id, platform, external_id, статус, run_id и безопасный код ошибки.
 
-Публикационный workflow (будущий PR-4):
+Публикационный workflow (PR-5):
 - триггеры только schedule и workflow_dispatch;
-- обязательно проверяется github.ref == refs/heads/main;
+- job запускается только для refs/heads/main и при
+  vars.SMM_TELEGRAM_PUBLISH_ENABLED == 'true';
 - permissions: contents: read;
 - concurrency group smm-publish, cancel-in-progress: false;
 - checkout с persist-credentials: false;
 - сторонние Actions закрепляются по полному 40-символьному SHA;
-- Environment smm-production содержит отдельные секреты runner-компонента и разрешает
-  deployments только из main;
+- используется GitHub Environment smm-production;
 - не использовать pull_request, pull_request_target или push для workflow,
-  который имеет доступ к публикационным токенам;
-- environment reviewers не должны блокировать cron. Решение владельца реализовано
-  через одобрение строки smm_posts в БД, а не через публикационный workflow.
+  который имеет доступ к публикационным токенам.
 
-GitHub runner получает только необходимые env-переменные в шаге публикации.
-Не передавать secret key в шаги, запускающие сторонний код. Никогда не писать в лог
+### Переменные GitHub Actions
+
+Переменные должны быть созданы как **Actions Variables**, а не как Secrets:
+Settings → Secrets and variables → Actions → Variables.
+
+| Variable | Назначение |
+|---|---|
+| SMM_TELEGRAM_PUBLISH_ENABLED | Предохранительный флаг запуска; workflow проверяет именно vars.SMM_TELEGRAM_PUBLISH_ENABLED |
+| SMM_TELEGRAM_CHAT_ID | Идентификатор целевого Telegram-чата; workflow передаёт его как vars.SMM_TELEGRAM_CHAT_ID |
+
+Обе переменные не являются учётными данными. Особенно важно не создавать
+SMM_TELEGRAM_PUBLISH_ENABLED только в Secrets: выражение job.if читает vars.*,
+поэтому при отсутствии Actions Variable условие будет ложным и job будет
+пропущен без публикации. Сам флаг остаётся выключенным до отдельного решения
+владельца; документация не включает его автоматически.
+
+### Секреты и места их хранения
+
+Секреты разделены по компонентам и не должны копироваться между ними:
+
+| Secret | Где хранить | Кто использует |
+|---|---|---|
+| TELEGRAM_BOT_TOKEN | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher |
+| SUPABASE_URL | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher |
+| SUPABASE_SMM_RUNNER_SECRET_KEY | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher; отдельный ключ runner |
+| SUPABASE_SMM_SECRET_KEY | Серверные environment variables сайта в Layero | Только серверный маршрут /api/smm/drafts |
+| SMM_DRAFT_TOKEN | Credentials в DeepSeek Harness (DSH) | Только агент DSH для обращения к /api/smm/drafts |
+
+SUPABASE_SMM_SECRET_KEY и SUPABASE_SMM_RUNNER_SECRET_KEY — разные ключи
+для разных компонентов. Привилегированный ключ сайта не передаётся агенту;
+DSH получает только SMM_DRAFT_TOKEN. SMM_DRAFT_TOKEN не является GitHub Actions
+secret и не должен передаваться runner. Не добавлять реальные значения в Git,
+логи, issue или PR.
+
+### GitHub Environment smm-production
+
+Environment должен называться строго smm-production и разрешать deployments
+только из main. **Required reviewers не настраивать**: при обязательном ручном
+подтверждении GitHub задержит job, ожидающий доступ к Environment; расписание
+не сможет выполнять автоматический запуск без такого подтверждения.
+
+Одобрение каждой публикации выполняется владельцем в SMM-очереди сайта
+(запись smm_posts), а не через GitHub Environment reviewers. Environment
+защищает доступ к секретам runner, но не заменяет прикладное одобрение публикации.
+
+GitHub runner получает только необходимые ему env-переменные в шаге публикации.
+Не передавать секреты в шаги, запускающие сторонний код. Никогда не писать в лог
 Telegram Bot Token, VK Access Token, Supabase Secret API Key, SMM_DRAFT_TOKEN,
 полный URL Bot API, полный текст черновика или содержимое загруженных файлов.
 
