@@ -1288,7 +1288,7 @@ Bearer-аутентификацию, строгую проверку черно�
 Работа ведётся отдельной веткой `smm/pr6-unknown-resolution`, основанной на точном HEAD PR #127. Она не включает изменения миграции PR #129 или Telegram runner PR #128. База данных сама проверяет `auth.uid()` и роль владельца при каждом действии.
 
 **Проверки**
-Offline-тесты добавлены для анонимного доступа, отказа не-владельцу, allowlist полей, ошибок БД, построения receipt hash, retry/cancel, конфликтов и строгого разбора тела. CI нового PR ещё не запускался на момент подготовки записи. Реальные Storage/Telegram/VK API и публикации не вызывались; SQL-тест миграции не запускался.
+Offline-тесты добавлены для анонимного доступа, отказа не-владельцу, allowlist полей, ошибок БД, построения receipt hash, retry/cancel, конфликтов и строгого разбора тела. GitHub Actions SMM scripts and draft ingress check — [PR run #59: success](https://github.com/FedorKulikov/book-blog/actions/runs/47290407456): node --check, offline draft ingress tests, offline owner review tests (включая новые unknown-resolution cases), TypeScript, ESLint и production build завершились success. Реальные Storage/Telegram/VK API и публикации не вызывались; SQL-тест миграции не запускался.
 
 **Что не получилось / осталось**
 Функции зависят от миграции PR #129, которая пока не применена. Физическое подключение Production DB/Storage не подтверждено. Повтор VK отключён до появления и проверки VK runner. Receipt может быть вручную внесён только после того, как владелец действительно найдёт сообщение на целевой площадке.
