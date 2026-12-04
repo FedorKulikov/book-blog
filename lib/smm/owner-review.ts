@@ -128,9 +128,10 @@ function validateDraftRow(value: unknown): SmmOwnerDraft | null {
 }
 
 /**
- * The public RPC must be SECURITY INVOKER, derive auth.uid() itself, enforce
- * profiles.role='admin', and return no more than 100 unapproved draft rows.
- * The endpoint does not accept or forward any user id.
+ * The public RPC is a narrow SECURITY DEFINER function owned by smm_internal.
+ * It derives auth.uid() itself and calls the private owner-role predicate;
+ * the SQL function enforces profiles.role='admin' and returns at most 100
+ * unapproved draft rows. The endpoint never accepts or forwards a user ID.
  */
 export async function listSmmOwnerDrafts(client: SmmOwnerClient): Promise<Response> {
   const authError = await requireOwnerSession(client)
