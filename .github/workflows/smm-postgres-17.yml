@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: smm-postgres-17-\${{ github.ref }}
+  group: smm-postgres-17-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -49,10 +49,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          postgres_id='\${{ job.services.postgres.id }}'
+          postgres_id='${{ job.services.postgres.id }}'
           docker exec "$postgres_id" mkdir -p /workspace
           docker cp tests "$postgres_id:/workspace/"
           docker cp supabase "$postgres_id:/workspace/"
-          docker exec --user postgres "$postgres_id" \\
-            psql -d smm_queue_test -v ON_ERROR_STOP=1 \\
-            -f /workspace/tests/sql/smm-queue.test.sql
+          docker exec --user postgres "$postgres_id" psql -d smm_queue_test -v ON_ERROR_STOP=1 -f /workspace/tests/sql/smm-queue.test.sql
