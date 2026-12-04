@@ -244,13 +244,21 @@ export default function AdminPage() {
         {pending.length}.
       </p>
 
-      <div className="mb-6">
+      <div className="mb-6 flex flex-wrap gap-2">
         <Link
           href="/admin/news"
           className="inline-flex items-center gap-2 rounded-full bg-emerald-mid px-4 py-2 text-sm text-cream transition-colors hover:bg-emerald-dark"
         >
           📰 Внешние новости
         </Link>
+        {me?.role === 'admin' && (
+          <Link
+            href="/admin/smm"
+            className="inline-flex items-center gap-2 rounded-full bg-wine px-4 py-2 text-sm text-white transition-colors hover:bg-wine-dark"
+          >
+            ✍ Проверка SMM-публикаций
+          </Link>
+        )}
       </div>
 
       <div className="flex gap-2 mb-6 border-b border-emerald-dark/10 pb-2 overflow-x-auto">
