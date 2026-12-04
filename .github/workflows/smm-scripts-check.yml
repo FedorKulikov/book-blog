@@ -4,12 +4,12 @@ on:
   pull_request:
     paths:
       - 'scripts/smm/**'
+      - 'tools/social-mcp/**'
+      - '.github/workflows/smm-scripts-check.yml'
   push:
-    branches:
-      - main
-      - 'smm/**'
     paths:
       - 'scripts/smm/**'
+      - 'tools/social-mcp/**'
 
 permissions:
   contents: read
@@ -21,27 +21,26 @@ concurrency:
 jobs:
   syntax:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-
-      - name: node --check
-        shell: bash
+      - name: Проверить синтаксис SMM-скриптов
         run: |
           set -euo pipefail
           shopt -s nullglob
           files=(scripts/smm/*.mjs)
-          if (( ${#files[@]} == 0 )); then
-            echo "ERROR: no scripts/smm/*.mjs files found for this scripts change."
-            exit 1
-          fi
-          for f in "${files[@]}"; do
-            echo "Checking $f"
-            node --check "$f"
-          done
+          if [ ${#files[@]} -eq 0 ]; then echo "нет scripts/smm/*.mjs"; exit 1; fi
+          for f in "${files[@]}"; do echo "check $f"; node --check "$f"; done
+      - name: Проверить синтаксис social-mcp
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(tools/social-mcp/*.mjs tools/social-mcp/lib/*.mjs)
+          if [ ${#files[@]} -eq 0 ]; then echo "нет tools/social-mcp/*.mjs"; exit 1; fi
+          for f in "${files[@]}"; do echo "check $f"; node --check "$f"; done
+      - name: Тесты social-mcp без сети
+        run: node --test tools/social-mcp/test/social-mcp.test.mjs
