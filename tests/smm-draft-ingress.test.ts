@@ -79,7 +79,7 @@ function telegramPayload() {
       sha256: 'a'.repeat(64),
       bytes: 1200,
     },
-    attachments: [],
+    attachments: [] as unknown[],
     options: { link_preview: true },
   }
 }
