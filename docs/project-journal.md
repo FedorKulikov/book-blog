@@ -1077,3 +1077,7 @@ Bearer-аутентификацию, строгую проверку черно�
 - GitHub Actions SMM scripts and draft ingress check — [PR run #35: success](https://github.com/FedorKulikov/book-blog/actions/runs/47194895453).
 - Успешно прошли node --check, offline test:smm-draft-ingress, offline test:smm-owner-review, TypeScript, ESLint и production build.
 - Подтверждена только корректность кода и сборки. RPC/БД и production доступ не проверялись.
+
+### 2026-12-04 — owner review RPC comment aligned
+
+- Уточнён комментарий в lib/smm/owner-review.ts: owner-list RPC — SECURITY DEFINER с владельцем smm_internal; DB сама проверяет auth.uid() и profiles.role='admin'. Убрано ошибочное описание SECURITY INVOKER. Поведение кода не менялось; изменение локально для ветки smm/pr4-owner-approval.
