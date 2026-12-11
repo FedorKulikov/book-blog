@@ -146,14 +146,12 @@ CREATE UNIQUE INDEX smm_posts_platform_external_id_uidx
 - platform и scheduled_at продублированы отдельными колонками для фильтрации очереди.
   Их значения обязаны совпадать с platform и scheduled_at внутри payload_canonical.
 - В payload_canonical хранится полный конверт публикации: площадка, числовой адресат,
-  текст, сведения об изображении, параметры публикации и согласованное время
-  размещения. Поле attachments обязательно и пока допускает только пустой массив [].
+  текст, сведения об изображении и вложениях, параметры публикации и согласованное
+  время размещения.
 - Идентификатор адресата обязателен и числовой: Telegram chat_id или ID сообщества VK.
   Username может храниться как справочная подпись, но не используется для маршрутизации.
-- Изображение содержит относительный путь в приватном Storage, SHA-256 фактических
-  байтов и размер. Файловые вложения пока не поддерживаются: непустой массив
-  attachments отклоняется draft ingress с attachments_not_supported_yet. Это отдельная
-  задача; текущий Telegram publisher не умеет отправлять вложения.
+- Изображение и каждый файл вложения содержат относительный путь в приватном Storage,
+  SHA-256 фактического файла и размер в байтах. Путь сам по себе не защищает от подмены.
 - Список разрешённых адресатов дополнительно задаётся в серверной конфигурации.
   Раннер сравнивает ID из одобренного payload с TELEGRAM_CHAT_ID или VK_GROUP_ID
   из smm-production. Перенос в другой канал/сообщество требует нового одобрения.
@@ -238,9 +236,8 @@ encode(
 - После одобрения draft-функции больше не могут менять запись: UPDATE разрешён только
   при status='draft'; прямой DML у API-ролей отозван.
 - Раннер повторно проверяет canonical string, payload_hash, числовой адресат из allowlist
-  и фактические байты изображения. Он читает изображение из приватного Storage,
-  вычисляет SHA-256 и сравнивает с хешем в canonical payload. Вложения не входят
-  в поддерживаемый publisher-поток.
+  и фактические байты каждого файла. Для изображения и каждого вложения он читает файл
+  из приватного Storage, вычисляет SHA-256 и сравнивает с хешем в canonical payload.
 - Несовпадение любого элемента — адресата, текста, параметра, пути/хеша файла или времени —
   означает отказ без отправки и переход в failed с классифицированной локальной ошибкой.
   После одобрения любое содержательное изменение требует нового draft и нового одобрения.
@@ -308,6 +305,7 @@ RLS-политика чтения использует существующую 
 | smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft; вернуть UUID |
 | smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft; вернуть UUID |
 | smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения; вернуть тот же UUID |
+| smm_list_owner_drafts() | authenticated | только owner/admin: вернуть максимум 100 черновиков для интерфейса проверки; не принимать user_id |
 | smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
 | smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить одну одобренную и наступившую по времени публикацию |
 | smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease |
@@ -330,14 +328,12 @@ Authorization: Bearer <SMM_DRAFT_TOKEN>. Поддерживаются тольк
 - update_draft: { operation, postId, scheduledAt, payload }
 
 Payload содержит ровно platform, addressee, scheduled_at, body, image, attachments и
-options; attachments обязательно должен быть пустым массивом []. Непустой массив
-возвращает 422 с ошибкой attachments_not_supported_yet. Для Telegram адресат —
-числовой chat_id, для VK — числовой group_id. Оба ID должны совпасть с серверным
-allowlist; username не используется для маршрутизации. Относительный путь в приватном
-Storage, SHA-256 и размер поддерживаются только для image. Сам бинарный файл endpoint
-не принимает: upload media выполняется отдельным шагом; runner перечитывает изображение
-и пересчитывает SHA-256 перед отправкой. Файловые вложения — отдельная задача: текущий
-Telegram publisher их не умеет отправлять.
+options. Для Telegram адресат — числовой chat_id, для VK — числовой group_id.
+Оба ID должны совпасть с серверным allowlist; username не используется для
+маршрутизации. Допускаются только относительные пути в приватном Storage с префиксом
+smm/, SHA-256 и размером файла. Сам бинарный файл этот endpoint не принимает:
+upload media будет отдельным шагом; runner всё равно обязан перечитать файл и
+пересчитать SHA-256 перед отправкой.
 
 Маршрут сам формирует canonical JSON с сортировкой ключей по Unicode code point
 и рассчитывает SHA-256 token fingerprint. Хеш payload вычисляет БД из переданной
@@ -349,11 +345,33 @@ smm_create_material, smm_create_post или smm_update_draft. Он не возв
 SMM_DRAFT_TOKEN и allowlist endpoint fail-closed и не создаёт записи. Отсутствие
 RPC трактуется как storage unavailable (503), без вывода внутренней ошибки.
 
+
+### Экран владельца и отдельное одобрение (код PR #127, RPC ещё не установлены)
+
+- GET /api/smm/review использует обычную пользовательскую Supabase session. Он вызывает
+  только smm_list_owner_drafts() без user_id и возвращает ограниченный предпросмотр:
+  название материала, площадку, время, текст и наличие вложений. Storage path, file
+  hashes и исходный canonical payload клиенту не передаются.
+- POST /api/smm/approve принимает только postId. Он не принимает approved_by,
+  user_id, payload, platform, время или текст.
+- В обоих RPC сервер БД сам получает auth.uid() из проверенного пользовательского JWT
+  и требует profiles.role='admin'. Moderator, service_role и SMM_DRAFT_TOKEN не
+  считаются владельцем и не могут одобрить пост через этот путь.
+- smm_approve_post повторно проверяет status='draft', связанный material не archived,
+  целостность payload/hash и совпадение platform/scheduled_at; одобряет только одну
+  версию одной площадки и возвращает тот же post UUID. Если draft изменился после
+  предпросмотра, одобрение должно завершиться отказом.
+- UI показывает каждую платформу отдельной карточкой и требует отдельного действия
+  владельца для каждого post. Групповое approve отсутствует. После успешного RPC
+  элемент убирается из списка черновиков.
+- Пока RPC не созданы, экран показывает недоступность очереди; он не подменяет ошибку
+  пустым списком и не предполагает, что публикация уже включена.
+
 ### Создание черновиков
 
 1. Агент обращается к POST /api/smm/drafts с SMM_DRAFT_TOKEN.
 2. Маршрут проверяет токен, rate limit, размер запроса, обязательные поля, допустимые
-   площадки, схему payload, метаданные изображения и требование attachments: [].
+   площадки, схему payload и пути вложений.
 3. Маршрут формирует canonical string сам, не доверяя присланному агентом хешу.
 4. Серверный Supabase Secret API Key используется только на сервере для вызова
    smm_create_material, smm_create_post или smm_update_draft.
