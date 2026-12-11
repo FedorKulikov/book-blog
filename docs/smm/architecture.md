@@ -4,11 +4,10 @@
 каждой публикации владельцем, публикация через GitHub Actions, контроль результата
 и отчётность.
 
-**Статус на 11 декабря 2026 года:** PR #124 содержит документацию и локальный
-file-based MCP-инструментарий с offline-тестами. Он не подключён к production и сам по себе
-не реализует очередь публикаций в БД, server-side API сайта, owner review UI или production
-runner. Эти компоненты остаются отдельными предложениями в PR #126–132. В main и production
-SMM-таблицы, RLS и API-маршруты пока не развёрнуты; миграция отдельно предложена в PR #129.
+**Статус на 3 декабря 2026 года:** архитектура и read-only пробы описаны в PR #124/#125.
+PR #126 добавляет код защищённого draft ingress и offline-тесты, но не включает БД.
+Таблиц SMM, миграций, RLS-политик, RPC-функций и секретов пока нет; без них маршрут
+закрыт и возвращает 503. Публикационные workflow и реальные запросы к площадкам не созданы.
 
 Telegram — целевая первая площадка для автоматизации после отдельного теста публикации.
 VK пока остаётся ручным каналом: право вызова wall.post ключом сообщества документально
@@ -24,10 +23,15 @@ VK пока остаётся ручным каналом: право вызов�
 | GitHub Actions runner | отдельный Supabase Secret API Key и токен целевой площадки из Environment smm-production | получить одобренную задачу, отправить её и зафиксировать результат | создавать/одобрять черновики, менять payload или поля одобрения |
 | Внутренняя роль БД smm_internal | NOLOGIN, без BYPASSRLS, без внешнего ключа | выполнять строго ограниченные внутренние функции | использоваться как API-роль, иметь вход по паролю или токен |
 
-**Агент не получает Supabase API key.** DSH хранит только отдельный токен SMM_DRAFT_TOKEN.
-Маршрут /api/smm/drafts проверяет его на сервере, ограничивает частоту запросов,
-размер тела и допустимую схему входных данных. Секрет сравнивается способом,
-не раскрывающим время сравнения; значения токенов не попадают в логи.
+**Агент не получает Supabase API key.** DSH хранит только отдельный токен SMM_DRAFT_TOKEN
+длиной не менее 32 случайных байт. Маршрут /api/smm/drafts сравнивает Bearer-токен
+constant-time, ограничивает тело 64 KiB, принимает только application/json и три
+операции создания/обновления черновика. Токен не попадает в логи. Сервер вычисляет
+SHA-256 fingerprint токена и передаёт только его в smm_check_draft_rate_limit;
+сам токен не сохраняется в БД. Лимит по умолчанию — 30 запросов за 60 секунд на один
+токен; проверка должна быть атомарной на стороне БД, не in-memory serverless cache.
+Адресат каждого post сверяется с конфигурационным allowlist SMM_TELEGRAM_CHAT_ID или
+SMM_VK_GROUP_ID.
 
 ### SQL-роль и API key — разные понятия
 
@@ -45,8 +49,12 @@ VK пока остаётся ручным каналом: право вызов�
   для независимой ротации. Но такие ключи всё равно отображаются в одну роль
   service_role и сами по себе не создают разные SQL-права.
 - SMM_DRAFT_TOKEN — отдельный маршрутный секрет, не Supabase Secret API Key.
-  Он хранится в credentials DSH; ключ Supabase хранится только на сервере сайта
-  и в GitHub Environment smm-production соответственно.
+  Он хранится в credentials DSH.
+- Серверный маршрут использует отдельный новый ключ SUPABASE_SMM_SECRET_KEY формата
+  sb_secret_...; runner получает свой ключ из GitHub Environment smm-production.
+  Это разные секреты для независимой ротации, но оба отображаются в роль service_role
+  и сохраняют её BYPASSRLS/full-access свойства. Нельзя считать каждый ключ
+  самостоятельной изолированной ролью.
 
 Важное следствие: Secret API Key — привилегированный ключ с широким доступом и
 BYPASSRLS. Его нельзя считать «узким» только потому, что он отдельный. Ограничение
@@ -138,12 +146,14 @@ CREATE UNIQUE INDEX smm_posts_platform_external_id_uidx
 - platform и scheduled_at продублированы отдельными колонками для фильтрации очереди.
   Их значения обязаны совпадать с platform и scheduled_at внутри payload_canonical.
 - В payload_canonical хранится полный конверт публикации: площадка, числовой адресат,
-  текст, сведения об изображении и вложениях, параметры публикации и согласованное
-  время размещения.
+  текст, сведения об изображении, параметры публикации и согласованное время
+  размещения. Поле attachments обязательно и пока допускает только пустой массив [].
 - Идентификатор адресата обязателен и числовой: Telegram chat_id или ID сообщества VK.
   Username может храниться как справочная подпись, но не используется для маршрутизации.
-- Изображение и каждый файл вложения содержат относительный путь в приватном Storage,
-  SHA-256 фактического файла и размер в байтах. Путь сам по себе не защищает от подмены.
+- Изображение содержит относительный путь в приватном Storage, SHA-256 фактических
+  байтов и размер. Файловые вложения пока не поддерживаются: непустой массив
+  attachments отклоняется draft ingress с attachments_not_supported_yet. Это отдельная
+  задача; текущий Telegram publisher не умеет отправлять вложения.
 - Список разрешённых адресатов дополнительно задаётся в серверной конфигурации.
   Раннер сравнивает ID из одобренного payload с TELEGRAM_CHAT_ID или VK_GROUP_ID
   из smm-production. Перенос в другой канал/сообщество требует нового одобрения.
@@ -228,8 +238,9 @@ encode(
 - После одобрения draft-функции больше не могут менять запись: UPDATE разрешён только
   при status='draft'; прямой DML у API-ролей отозван.
 - Раннер повторно проверяет canonical string, payload_hash, числовой адресат из allowlist
-  и фактические байты каждого файла. Для изображения и каждого вложения он читает файл
-  из приватного Storage, вычисляет SHA-256 и сравнивает с хешем в canonical payload.
+  и фактические байты изображения. Он читает изображение из приватного Storage,
+  вычисляет SHA-256 и сравнивает с хешем в canonical payload. Вложения не входят
+  в поддерживаемый publisher-поток.
 - Несовпадение любого элемента — адресата, текста, параметра, пути/хеша файла или времени —
   означает отказ без отправки и переход в failed с классифицированной локальной ошибкой.
   После одобрения любое содержательное изменение требует нового draft и нового одобрения.
@@ -293,9 +304,10 @@ RLS-политика чтения использует существующую 
 
 | Публичная операция | Роль | Поведение |
 |---|---|---|
-| smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft |
-| smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft |
-| smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения |
+| smm_check_draft_rate_limit(token_hash, window_seconds, max_requests) | service_role | атомарно ограничить частоту по SHA-256 fingerprint токена; вернуть boolean |
+| smm_create_material(slug, title, brief, sources) | service_role | создать smm_materials со status=draft; вернуть UUID |
+| smm_create_post(material_id, platform, payload_canonical, scheduled_at) | service_role | проверить адресата/схему, вычислить payload_hash и idempotency_key, создать draft; вернуть UUID |
+| smm_update_draft(post_id, payload_canonical, scheduled_at) | service_role | обновить только status=draft и пересчитать производные значения; вернуть тот же UUID |
 | smm_approve_post(post_id) | authenticated | проверить auth.uid() и profiles.role=admin; одобрить уже сохранённый payload без параметра нового содержимого |
 | smm_claim_post(run_id, platform, lease_seconds) | service_role | атомарно получить одну одобренную и наступившую по времени публикацию |
 | smm_start_sending(post_id, run_id, lease_seconds) | service_role | claimed → sending только владельцем незавершённого lease |
@@ -307,11 +319,41 @@ RLS-политика чтения использует существующую 
 | smm_authorize_retry(post_id) | authenticated | владелец явно разрешает повтор при доказанном отсутствии публикации |
 | smm_resolve_unknown_cancelled(post_id) | authenticated | владелец отменяет неопределённую публикацию |
 
+
+### HTTP-контракт draft ingress (код PR #126, БД ещё не установлена)
+
+Единственный публичный вход агента — POST /api/smm/drafts с заголовком
+Authorization: Bearer <SMM_DRAFT_TOKEN>. Поддерживаются только операции:
+
+- create_material: { operation, material: { slug, title, brief, sources } }
+- create_post: { operation, materialId, platform, scheduledAt, payload }
+- update_draft: { operation, postId, scheduledAt, payload }
+
+Payload содержит ровно platform, addressee, scheduled_at, body, image, attachments и
+options; attachments обязательно должен быть пустым массивом []. Непустой массив
+возвращает 422 с ошибкой attachments_not_supported_yet. Для Telegram адресат —
+числовой chat_id, для VK — числовой group_id. Оба ID должны совпасть с серверным
+allowlist; username не используется для маршрутизации. Относительный путь в приватном
+Storage, SHA-256 и размер поддерживаются только для image. Сам бинарный файл endpoint
+не принимает: upload media выполняется отдельным шагом; runner перечитывает изображение
+и пересчитывает SHA-256 перед отправкой. Файловые вложения — отдельная задача: текущий
+Telegram publisher их не умеет отправлять.
+
+Маршрут сам формирует canonical JSON с сортировкой ключей по Unicode code point
+и рассчитывает SHA-256 token fingerprint. Хеш payload вычисляет БД из переданной
+канонической строки. Endpoint вызывает только smm_check_draft_rate_limit,
+smm_create_material, smm_create_post или smm_update_draft. Он не возвращает список
+черновиков, не читает их, не меняет статус одобрения и не публикует.
+
+До появления соответствующих RPC-функций и настройки SUPABASE_SMM_SECRET_KEY,
+SMM_DRAFT_TOKEN и allowlist endpoint fail-closed и не создаёт записи. Отсутствие
+RPC трактуется как storage unavailable (503), без вывода внутренней ошибки.
+
 ### Создание черновиков
 
 1. Агент обращается к POST /api/smm/drafts с SMM_DRAFT_TOKEN.
 2. Маршрут проверяет токен, rate limit, размер запроса, обязательные поля, допустимые
-   площадки, схему payload и пути вложений.
+   площадки, схему payload, метаданные изображения и требование attachments: [].
 3. Маршрут формирует canonical string сам, не доверяя присланному агентом хешу.
 4. Серверный Supabase Secret API Key используется только на сервере для вызова
    smm_create_material, smm_create_post или smm_update_draft.
@@ -423,65 +465,22 @@ partnerStats — отдельная проба доступности стати
 Репозиторий публичный: workflow-логи видны посторонним. Секреты не печатаются;
 в выводе только post_id, platform, external_id, статус, run_id и безопасный код ошибки.
 
-Публикационный workflow (PR-5):
+Публикационный workflow (будущий PR-4):
 - триггеры только schedule и workflow_dispatch;
-- job запускается только для refs/heads/main и при
-  vars.SMM_TELEGRAM_PUBLISH_ENABLED == 'true';
+- обязательно проверяется github.ref == refs/heads/main;
 - permissions: contents: read;
 - concurrency group smm-publish, cancel-in-progress: false;
 - checkout с persist-credentials: false;
 - сторонние Actions закрепляются по полному 40-символьному SHA;
-- используется GitHub Environment smm-production;
+- Environment smm-production содержит отдельные секреты runner-компонента и разрешает
+  deployments только из main;
 - не использовать pull_request, pull_request_target или push для workflow,
-  который имеет доступ к публикационным токенам.
+  который имеет доступ к публикационным токенам;
+- environment reviewers не должны блокировать cron. Решение владельца реализовано
+  через одобрение строки smm_posts в БД, а не через публикационный workflow.
 
-### Переменные GitHub Actions
-
-Переменные должны быть созданы как **Actions Variables**, а не как Secrets:
-Settings → Secrets and variables → Actions → Variables.
-
-| Variable | Назначение |
-|---|---|
-| SMM_TELEGRAM_PUBLISH_ENABLED | Предохранительный флаг запуска; workflow проверяет именно vars.SMM_TELEGRAM_PUBLISH_ENABLED |
-| SMM_TELEGRAM_CHAT_ID | Идентификатор целевого Telegram-чата; workflow передаёт его как vars.SMM_TELEGRAM_CHAT_ID |
-
-Обе переменные не являются учётными данными. Особенно важно не создавать
-SMM_TELEGRAM_PUBLISH_ENABLED только в Secrets: выражение job.if читает vars.*,
-поэтому при отсутствии Actions Variable условие будет ложным и job будет
-пропущен без публикации. Сам флаг остаётся выключенным до отдельного решения
-владельца; документация не включает его автоматически.
-
-### Секреты и места их хранения
-
-Секреты разделены по компонентам и не должны копироваться между ними:
-
-| Secret | Где хранить | Кто использует |
-|---|---|---|
-| TELEGRAM_BOT_TOKEN | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher |
-| SUPABASE_URL | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher |
-| SUPABASE_SMM_RUNNER_SECRET_KEY | GitHub → Settings → Environments → smm-production → Environment secrets | Только Telegram publisher; отдельный ключ runner |
-| SUPABASE_SMM_SECRET_KEY | Серверные environment variables сайта в Layero | Только серверный маршрут /api/smm/drafts |
-| SMM_DRAFT_TOKEN | Credentials в DeepSeek Harness (DSH) | Только агент DSH для обращения к /api/smm/drafts |
-
-SUPABASE_SMM_SECRET_KEY и SUPABASE_SMM_RUNNER_SECRET_KEY — разные ключи
-для разных компонентов. Привилегированный ключ сайта не передаётся агенту;
-DSH получает только SMM_DRAFT_TOKEN. SMM_DRAFT_TOKEN не является GitHub Actions
-secret и не должен передаваться runner. Не добавлять реальные значения в Git,
-логи, issue или PR.
-
-### GitHub Environment smm-production
-
-Environment должен называться строго smm-production и разрешать deployments
-только из main. **Required reviewers не настраивать**: при обязательном ручном
-подтверждении GitHub задержит job, ожидающий доступ к Environment; расписание
-не сможет выполнять автоматический запуск без такого подтверждения.
-
-Одобрение каждой публикации выполняется владельцем в SMM-очереди сайта
-(запись smm_posts), а не через GitHub Environment reviewers. Environment
-защищает доступ к секретам runner, но не заменяет прикладное одобрение публикации.
-
-GitHub runner получает только необходимые ему env-переменные в шаге публикации.
-Не передавать секреты в шаги, запускающие сторонний код. Никогда не писать в лог
+GitHub runner получает только необходимые env-переменные в шаге публикации.
+Не передавать secret key в шаги, запускающие сторонний код. Никогда не писать в лог
 Telegram Bot Token, VK Access Token, Supabase Secret API Key, SMM_DRAFT_TOKEN,
 полный URL Bot API, полный текст черновика или содержимое загруженных файлов.
 
