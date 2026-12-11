@@ -28,7 +28,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22'
+          # Минимум из engines tools/social-mcp: undici 8 требует Node >=22.19.0.
+          node-version: '22.19.0'
 
       # scripts/smm/ живёт в ветке проб (PR #125). В ветке без него шаг
       # пропускается, а не падает: иначе workflow наказывает за структуру ветки.
@@ -51,5 +52,11 @@ jobs:
           if [ ${#files[@]} -eq 0 ]; then echo "нет tools/social-mcp/*.mjs"; exit 1; fi
           for f in "${files[@]}"; do echo "check $f"; node --check "$f"; done
 
+      - name: Установить зависимости social-mcp
+        working-directory: tools/social-mcp
+        # --engine-strict: npm ci падает, если версия Node не удовлетворяет engines.
+        run: npm ci --engine-strict --no-audit --no-fund
+
       - name: Тесты social-mcp без сети
-        run: node --test tools/social-mcp/test/social-mcp.test.mjs
+        working-directory: tools/social-mcp
+        run: npm test
