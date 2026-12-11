@@ -1249,3 +1249,24 @@ Telegram-подписи к фотографиям.
 ## 2026-12-04 — Исправлен путь к bundle fixture в social-mcp test
 
 Локальный `npm test`, запущенный из `tools/social-mcp`, выявил один инфраструктурный сбой: проверка DSH bundle использовала путь от корня репозитория и дублировала сегмент `tools/social-mcp`. Путь изменён на URL относительно `import.meta.url`, поэтому тест больше не зависит от текущего рабочего каталога. Изменена только тестовая строка; production-код, настройки публикации, credentials и внешние сервисы не затронуты. Повторный локальный прогон и CI после правки ожидаются; реальных API-вызовов и публикаций не было.
+
+## 2026-12-03 — SMM PR-2: read-only API-пробы и offline smoke tests
+
+**Задача**
+Сделать Telegram/VK-пробы предсказуемыми и безопасными: обязательные проверки
+должны определять exit code, зависимые операции не должны скрывать ошибки, а
+неподтверждённые API-методы не должны вызываться наугад.
+
+**Сделано**
+- Ветка PR #125 синхронизирована с актуальным HEAD PR #124 (eecdd897bcdd9ec125ec1bb7edc6a2f05eb02efb); старый HEAD был заменён с проверкой expected SHA. PR остаётся stacked поверх smm/pr1-architecture-docs.
+- probe-telegram.mjs: обязательные getMe/getChat/getChatMember, проверка типа channel и права can_post_messages, статусы ok/failed/skipped, корректные коды 0/1/2/3.
+- probe-vk.mjs: обязательные groups.getById и wall.get; wall.get использует фактический числовой ID сообщества, полученный первым вызовом. VK token остаётся в POST body; таймауты и ошибки API не печатают сырые сообщения.
+- partnerStats оставлен в отчёте как skipped: точное имя endpoint и параметры не подтверждены. Скрипт не отправляет заведомо непроверенный запрос и не подменяет его устаревшим/непроверенным stats.get.
+- api-probe.md обновлён под реальное поведение скриптов; probe-results.md явно фиксирует, что реальные API-запросы не выполнялись.
+- Добавлен probe-smoke.test.mjs: восемь offline-сценариев с мокированным fetch, без сетевого доступа и credentials. Workflow smm-scripts-check.yml выполняет node --check для всех SMM .mjs и запускает offline smoke tests.
+
+**Проверка и ограничения**
+- GitHub Actions SMM scripts check — success, PR run #12: https://github.com/FedorKulikov/book-blog/actions/runs/47191044694. `node --check` прошёл для `probe-smoke.test.mjs`, `probe-telegram.mjs`, `probe-vk.mjs`; offline `node --test` — 8 passed, 0 failed.
+- В рамках этой работы токены не запрашивались; внешние Telegram/VK API не вызывались; публикаций и изменений данных не было.
+- Supabase migrations, tables, grants, RLS, production data и secrets не менялись.
+- PR #125 оставлен открытым и не слит.
