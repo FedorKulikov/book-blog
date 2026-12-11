@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { SITE_URL } from '@/lib/site'
 import JsonLd from './components/JsonLd'
 import HomeClient from './HomeClient'
+import type { ShelfBook } from './components/WinterShelf'
 
 export const metadata: Metadata = {
   title: {
@@ -49,6 +50,14 @@ export default async function HomePage() {
     .order('created_at', { ascending: false })
     .limit(6)
 
+  // Витрина «Книги для долгих зимних вечеров»: один небольшой запрос
+  // тем же RPC, что использует /books. Книги без обложки отсеиваются.
+  const { data: shelfData } = await supabase.rpc('get_books_page', {
+    p_cursor_created_at: null,
+    p_cursor_id: null,
+    p_page_size: 8,
+  })
+
   if (error) {
     // Выводим ошибку в терминал, чтобы увидеть причину
     console.error("ОШИБКА SUPABASE:", error)
@@ -80,7 +89,7 @@ export default async function HomePage() {
           },
         }}
       />
-      <HomeClient initialPosts={data || []} />
+      <HomeClient initialPosts={data || []} shelfBooks={(shelfData ?? []) as ShelfBook[]} />
     </>
   )
 }

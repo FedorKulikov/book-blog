@@ -1,37 +1,25 @@
 'use client'
 
-import { useEffect, useState } from 'react'
 import { Snowflake } from './icons'
 
-// Зимнее оформление включается по сезону (декабрь–январь), но человек
-// должен иметь возможность его выключить, не меняя светлую/тёмную тему.
-// Выбор хранится отдельным ключом 'winter' = 'on' | 'off'.
+// Управляемый переключатель зимнего оформления.
+// Состояние живёт в Header, потому что кнопок две — в мобильной шапке
+// и в сайдбаре. Собственный useState в каждой копии приводил к тому,
+// что после нажатия одной кнопки вторая показывала старое состояние.
+// Здесь только показ и вызов обработчика: одна правда — в Header.
 export default function WinterToggle({
+  on,
+  onToggle,
   className = '',
 }: {
+  on: boolean
+  onToggle: () => void
   className?: string
 }) {
-  const [on, setOn] = useState(false)
-
-  useEffect(() => {
-    setOn(document.documentElement.classList.contains('winter'))
-  }, [])
-
-  function toggle() {
-    const next = !on
-    setOn(next)
-    document.documentElement.classList.toggle('winter', next)
-    try {
-      localStorage.setItem('winter', next ? 'on' : 'off')
-    } catch {
-      // приватный режим браузера — выбор просто не сохранится
-    }
-  }
-
   return (
     <button
       type="button"
-      onClick={toggle}
+      onClick={onToggle}
       aria-label={on ? 'Отключить зимнее оформление' : 'Включить зимнее оформление'}
       aria-pressed={on}
       title={on ? 'Зимнее оформление включено' : 'Зимнее оформление выключено'}
