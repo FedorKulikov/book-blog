@@ -252,9 +252,9 @@ describe('6. MCP ограничен Telegram @bukleb', () => {
     await assert.rejects(() => m.server.callTool('publish_draft', { draftId: draft.id }, makeRouter()), /platform_not_allowed/)
   })
 
-  it('показывает наличие сохранённого изображения у Telegram-черновика', () => {
+  it('показывает наличие сохранённого изображения у Telegram-черновика', async () => {
     const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Картинка', imagePath: imageSource })
-    const listed = m.server.callTool('draft_list')
+    const listed = await m.server.callTool('draft_list')
     assert.ok(Array.isArray(listed))
     assert.ok(listed.some(item => item.id === draft.id && item.hasImage === true))
   })
