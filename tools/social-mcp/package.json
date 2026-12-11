@@ -10,5 +10,8 @@
     "owner": "node owner.mjs",
     "test": "node --test \"test/**/*.test.mjs\""
   },
-  "engines": { "node": ">=20" }
+  "engines": { "node": ">=22.19.0" },
+  "dependencies": {
+    "undici": "^8.14.1"
+  }
 }

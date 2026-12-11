@@ -22,6 +22,9 @@
           TELEGRAM_BOT_TOKEN: !!js process.env.TELEGRAM_BOT_TOKEN
           TELEGRAM_CHANNEL_ID: !!js process.env.TELEGRAM_CHANNEL_ID
           TELEGRAM_CHANNEL_USERNAME: !!js process.env.TELEGRAM_CHANNEL_USERNAME
+          # SOCKS5-прокси обязателен: без него транспорт Telegram не работает и
+          # не переключается на прямое соединение (см. lib/transport.mjs).
+          SOCIAL_SOCKS_PROXY: !!js process.env.SOCIAL_SOCKS_PROXY
           SOCIAL_STATE_DIR: !!js process.env.SOCIAL_STATE_DIR
           # Каталог редакционных материалов: изображения разрешены только из него.
           SOCIAL_MEDIA_INBOX: !!js process.env.SOCIAL_MEDIA_INBOX

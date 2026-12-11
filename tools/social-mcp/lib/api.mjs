@@ -6,6 +6,11 @@
 //    owner_id для wall.get не подтверждён и в коде не используется;
 //  - статистика — семейство partnerStats.*, а не метод partnerStats.
 import { basename } from 'node:path'
+import { SocialError } from './errors.mjs'
+import { telegramFetch } from './transport.mjs'
+
+// Реэкспорт сохранён: остальные модули импортируют SocialError из api.mjs.
+export { SocialError } from './errors.mjs'
 
 export const TG_METHODS = new Set([
   'getMe', 'getChat', 'getChatMember', 'getChatMemberCount',
@@ -20,14 +25,6 @@ export const VK_METHODS = new Set([
   'stats.get',
   'partnerStats.getGeneralStatsByPeriod', 'partnerStats.getGeneralStatsTotal',
 ])
-
-export class SocialError extends Error {
-  constructor(code, detail) {
-    super(code)
-    this.code = code
-    this.detail = detail ?? null
-  }
-}
 
 export function config() {
   return {
@@ -61,7 +58,7 @@ export async function telegram(method, params = {}, fetchImpl) {
   if (!TG_METHODS.has(method)) throw new SocialError('telegram_method_not_allowed', method)
   const { telegramToken } = config()
   if (!telegramToken) throw new SocialError('telegram_token_missing')
-  const doFetch = fetchImpl || fetch
+  const doFetch = fetchImpl || telegramFetch
   const response = await withTimeout(doFetch, `https://api.telegram.org/bot${telegramToken}/${method}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -87,7 +84,7 @@ export async function telegramSendPhoto(chatId, storedPath, caption, fetchImpl, 
   form.append('chat_id', String(chatId))
   if (caption) form.append('caption', String(caption))
   form.append('photo', new Blob([bytes]), basename(String(storedPath)))
-  const doFetch = fetchImpl || fetch
+  const doFetch = fetchImpl || telegramFetch
   const response = await withTimeout(doFetch, `https://api.telegram.org/bot${telegramToken}/sendPhoto`, { method: 'POST', body: form })
   const payload = await response.json().catch(() => null)
   if (!response.ok || payload?.ok !== true) {
