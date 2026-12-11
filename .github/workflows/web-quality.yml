@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
-          printf '%s\\n' "$changed_files"
+          printf '%s\n' "$changed_files"
 
           if grep -Eq '^(supabase/migrations/|tests/sql/)' <<< "$changed_files"; then
             echo "postgres=true" >> "$GITHUB_OUTPUT"
@@ -42,7 +42,7 @@ jobs:
             echo "postgres=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if grep -Eq '^(tests/supabase/|tests/account-deletion-storage\\.integration\\.ts$)' <<< "$changed_files"; then
+          if grep -Eq '^(tests/supabase/|tests/account-deletion-storage\.integration\.ts$)' <<< "$changed_files"; then
             echo "storage=true" >> "$GITHUB_OUTPUT"
           else
             echo "storage=false" >> "$GITHUB_OUTPUT"
