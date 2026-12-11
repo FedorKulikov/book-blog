@@ -4,22 +4,6 @@ on:
   pull_request:
     branches:
       - main
-    paths:
-      - 'app/**'
-      - 'lib/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'public/**'
-      - 'docs/**'
-      - 'supabase/migrations/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'next.config.ts'
-      - 'tsconfig.json'
-      - '.github/workflows/web-quality.yml'
-      - '.github/workflows/apply-migrations.yml'
-      - '.github/ops/apply-migrations-once.marker'
-      - '.github/workflows/layero-one-time-promote.yml'
 
 permissions:
   contents: read
@@ -29,7 +13,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect integration-test changes
+    runs-on: ubuntu-latest
+    outputs:
+      quality: ${{ steps.filter.outputs.quality }}
+      postgres: ${{ steps.filter.outputs.postgres }}
+      storage: ${{ steps.filter.outputs.storage }}
+    steps:
+      - name: Check out source with history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          printf '%s\n' "$changed_files"
+
+          if grep -Eq '^(supabase/migrations/|tests/sql/)' <<< "$changed_files"; then
+            echo "postgres=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "postgres=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if grep -Eq '^(app/|lib/|scripts/|tests/|supabase/migrations/|package\.json$|package-lock\.json$)' <<< "$changed_files"; then
+            echo "storage=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "storage=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if grep -Eq '^(app/|lib/|scripts/|tests/|public/|docs/|supabase/migrations/|package\.json$|package-lock\.json$|next\.config\.ts$|tsconfig\.json$|README\.md$|\.github/workflows/|\.github/ops/)' <<< "$changed_files"; then
+            echo "quality=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "quality=false" >> "$GITHUB_OUTPUT"
+          fi
+
   quality:
+    needs: changes
+    if: needs.changes.outputs.quality == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -216,6 +244,8 @@ jobs:
         run: npm run build
 
   email-recovery-sql:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Email recovery migration (PostgreSQL 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -387,6 +417,8 @@ jobs:
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname recovery_test --set ON_ERROR_STOP=1 --file tests/sql/chat-media-private-migration.test.sql
 
   account-deletion-storage:
+    needs: changes
+    if: needs.changes.outputs.storage == 'true'
     name: Supabase Auth + Storage integration
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -485,6 +517,8 @@ jobs:
           fi
 
   personal-data-consents-sql:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Personal data consent migration (PostgreSQL 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -812,6 +846,8 @@ jobs:
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname personal_data_consents_test --set ON_ERROR_STOP=1 --file tests/sql/ops-smoke-consent-inventory.test.sql
 
   tag-normalization-sql:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Tag normalization migration (PostgreSQL 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -852,3 +888,41 @@ jobs:
           PGPASSWORD: postgres
         run: |
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname tags_test --set ON_ERROR_STOP=1 --file tests/sql/tag-normalization-migration.test.sql
+
+  pr-required-checks:
+    name: PR required checks
+    if: always()
+    needs:
+      - changes
+      - quality
+      - email-recovery-sql
+      - account-deletion-storage
+      - personal-data-consents-sql
+      - tag-normalization-sql
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all applicable checks
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          EMAIL_SQL_RESULT: ${{ needs.email-recovery-sql.result }}
+          STORAGE_RESULT: ${{ needs.account-deletion-storage.result }}
+          CONSENTS_SQL_RESULT: ${{ needs.personal-data-consents-sql.result }}
+          TAGS_SQL_RESULT: ${{ needs.tag-normalization-sql.result }}
+        run: |
+          set -euo pipefail
+          test "$CHANGES_RESULT" = "success"
+          if [ "$QUALITY_RESULT" != "success" ] && [ "$QUALITY_RESULT" != "skipped" ]; then
+            echo "::error::The quality check did not succeed (result: $QUALITY_RESULT)."
+            exit 1
+          fi
+
+          for result in "$EMAIL_SQL_RESULT" "$STORAGE_RESULT" "$CONSENTS_SQL_RESULT" "$TAGS_SQL_RESULT"; do
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::An applicable integration check did not succeed (result: $result)."
+              exit 1
+            fi
+          done
+
+          echo "All applicable PR checks succeeded."
