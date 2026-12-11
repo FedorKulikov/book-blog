@@ -20,13 +20,14 @@ tools/social-mcp/
   dsh-bundle/             configuration-only бандл для DSH
 ```
 
-## 2. Инструменты
+## 2. Инструменты, доступные через MCP
 
-Чтение: `social_status`, `telegram_bot_rights`, `telegram_channel_info`,
-`telegram_updates`, `vk_community_info`, `vk_list_posts`, `vk_comments`, `vk_stats`,
-`journal_tail`, `draft_list`, `draft_show`.
-Черновик: `draft_create`.
+Чтение: `social_status` (только Telegram), `telegram_bot_rights`,
+`telegram_channel_info`, `journal_tail`, `draft_list`, `draft_show`.
+Черновик: `draft_create` — только с `platform=telegram` и адресатом `@bukleb`.
 Публикация: `publish_draft` — **выключен по умолчанию**, см. раздел 4.
+
+Интерфейс MCP не предоставляет VK-инструменты и не предоставляет `telegram_updates`, чтобы не читать личные входящие сообщения бота. В DSH-бандл не передаются VK credentials. Внутренние VK helper-функции в `lib/api.mjs` не являются доступным интерфейсом и не должны вызываться в рабочем процессе.
 
 Универсального инструмента «вызови произвольный URL с произвольным токеном» нет.
 У всех схем `additionalProperties: false`.
