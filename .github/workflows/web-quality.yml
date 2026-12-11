@@ -43,13 +43,13 @@ jobs:
             echo "postgres=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if grep -Eq '^(app/|lib/|scripts/|tests/|supabase/migrations/|package\\.json$|package-lock\\.json$)' <<< "$changed_files"; then
+          if grep -Eq '^(app/|lib/|scripts/|tests/|supabase/migrations/|package\.json$|package-lock\.json$)' <<< "$changed_files"; then
             echo "storage=true" >> "$GITHUB_OUTPUT"
           else
             echo "storage=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if grep -Eq '^(app/|lib/|scripts/|tests/|public/|docs/|supabase/migrations/|package\\.json$|package-lock\\.json$|next\\.config\\.ts$|tsconfig\\.json$|README\\.md$|\\.github/workflows/|\\.github/ops/)' <<< "$changed_files"; then
+          if grep -Eq '^(app/|lib/|scripts/|tests/|public/|docs/|supabase/migrations/|package\.json$|package-lock\.json$|next\.config\.ts$|tsconfig\.json$|README\.md$|\.github/workflows/|\.github/ops/)' <<< "$changed_files"; then
             echo "quality=true" >> "$GITHUB_OUTPUT"
           else
             echo "quality=false" >> "$GITHUB_OUTPUT"
