@@ -17,6 +17,7 @@ jobs:
     name: Detect integration-test changes
     runs-on: ubuntu-latest
     outputs:
+      quality: ${{ steps.filter.outputs.quality }}
       postgres: ${{ steps.filter.outputs.postgres }}
       storage: ${{ steps.filter.outputs.storage }}
     steps:
@@ -42,13 +43,21 @@ jobs:
             echo "postgres=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if grep -Eq '^(tests/supabase/|tests/account-deletion-storage\.integration\.ts$)' <<< "$changed_files"; then
+          if grep -Eq '^(app/|lib/|scripts/|tests/|supabase/migrations/|package\\.json$|package-lock\\.json$)' <<< "$changed_files"; then
             echo "storage=true" >> "$GITHUB_OUTPUT"
           else
             echo "storage=false" >> "$GITHUB_OUTPUT"
           fi
 
+          if grep -Eq '^(app/|lib/|scripts/|tests/|public/|docs/|supabase/migrations/|package\\.json$|package-lock\\.json$|next\\.config\\.ts$|tsconfig\\.json$|README\\.md$|\\.github/workflows/|\\.github/ops/)' <<< "$changed_files"; then
+            echo "quality=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "quality=false" >> "$GITHUB_OUTPUT"
+          fi
+
   quality:
+    needs: changes
+    if: needs.changes.outputs.quality == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -904,7 +913,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = "success"
-          test "$QUALITY_RESULT" = "success"
+          if [ "$QUALITY_RESULT" != "success" ] && [ "$QUALITY_RESULT" != "skipped" ]; then
+            echo "::error::The quality check did not succeed (result: $QUALITY_RESULT)."
+            exit 1
+          fi
 
           for result in "$EMAIL_SQL_RESULT" "$STORAGE_RESULT" "$CONSENTS_SQL_RESULT" "$TAGS_SQL_RESULT"; do
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
