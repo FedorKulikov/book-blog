@@ -1249,3 +1249,22 @@ Telegram-подписи к фотографиям.
 ## 2026-12-04 — Исправлен путь к bundle fixture в social-mcp test
 
 Локальный `npm test`, запущенный из `tools/social-mcp`, выявил один инфраструктурный сбой: проверка DSH bundle использовала путь от корня репозитория и дублировала сегмент `tools/social-mcp`. Путь изменён на URL относительно `import.meta.url`, поэтому тест больше не зависит от текущего рабочего каталога. Изменена только тестовая строка; production-код, настройки публикации, credentials и внешние сервисы не затронуты. Повторный локальный прогон и CI после правки ожидаются; реальных API-вызовов и публикаций не было.
+
+
+## 2026-12-11 — Telegram-only DSH MCP и сокращение SMM-объёма
+
+**Задача**
+Оставить только необходимый рабочий процесс продвижения через Telegram @bukleb, без лишних платформ и без отдельной production-Supabase/GitHub publisher архитектуры.
+
+**Сделано**
+- В MCP-интерфейсе оставлены только Telegram-инструменты; удалены VK tools и getUpdates; draft_create и publish_draft проверяют Telegram-only.
+- Убраны VK credentials из DSH bundle.
+- Skill, channel playbook, project/audience, first-run audit и operating workflow синхронизированы с Telegram @bukleb и read-only использованием bukleb.ru.
+- Старые документы о многоканальном спринте, редакционной системе и серверной архитектуре помечены историческими/вне текущей задачи.
+- Исправлен draft_list: наличие изображения читается из imageStoredPath; добавлен offline-тест.
+- PR #125–132 закрыты с комментариями о выходе за текущий объём; ветки не удалялись. PR #129 особенно помечен как меняющий Production Supabase при merge.
+
+**Границы и проверки**
+- Все изменения остаются в PR #124; main не изменялся, PR не сливался.
+- SMM scripts check и Guest UX audit прошли на предыдущем коммите; последняя версия ожидает окончательный Web quality и PR required checks.
+- Production-сайт, Supabase, credentials, DSH MCP settings и Telegram API не менялись; публикаций не было.
