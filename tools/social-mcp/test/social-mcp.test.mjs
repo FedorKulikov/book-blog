@@ -251,6 +251,13 @@ describe('6. MCP ограничен Telegram @bukleb', () => {
     process.env.SOCIAL_PUBLISH_ENABLED = 'true'
     await assert.rejects(() => m.server.callTool('publish_draft', { draftId: draft.id }, makeRouter()), /platform_not_allowed/)
   })
+
+  it('показывает наличие сохранённого изображения у Telegram-черновика', () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: 'Картинка', imagePath: imageSource })
+    const listed = m.server.callTool('draft_list')
+    assert.ok(Array.isArray(listed))
+    assert.ok(listed.some(item => item.id === draft.id && item.hasImage === true))
+  })
 })
 
 describe('7. Инструменты и журнал', () => {
