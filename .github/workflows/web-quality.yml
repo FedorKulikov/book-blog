@@ -234,7 +234,9 @@ jobs:
           NEXT_PUBLIC_SITE_URL: https://bukleb.ru
         run: npm run build
 
-  email-recovery-sql:\n    needs: changes\n    if: needs.changes.outputs.postgres == 'true'
+  email-recovery-sql:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Email recovery migration (PostgreSQL 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -405,7 +407,9 @@ jobs:
         run: |
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname recovery_test --set ON_ERROR_STOP=1 --file tests/sql/chat-media-private-migration.test.sql
 
-  account-deletion-storage:\n    needs: changes\n    if: needs.changes.outputs.storage == 'true'
+  account-deletion-storage:
+    needs: changes
+    if: needs.changes.outputs.storage == 'true'
     name: Supabase Auth + Storage integration
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -503,7 +507,9 @@ jobs:
             supabase stop --no-backup || true
           fi
 
-  personal-data-consents-sql:\n    needs: changes\n    if: needs.changes.outputs.postgres == 'true'
+  personal-data-consents-sql:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Personal data consent migration (PostgreSQL 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -830,7 +836,9 @@ jobs:
         run: |
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname personal_data_consents_test --set ON_ERROR_STOP=1 --file tests/sql/ops-smoke-consent-inventory.test.sql
 
-  tag-normalization-sql:\n    needs: changes\n    if: needs.changes.outputs.postgres == 'true'
+  tag-normalization-sql:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Tag normalization migration (PostgreSQL 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
