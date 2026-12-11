@@ -221,20 +221,35 @@ describe('4a. Явная автономная публикация Telegram', ()
 describe('5. Бандл DSH: переменные окружения', () => {
   it('передаёт оба флага и каталог изображений, публикация не включена', () => {
     const patch = readFileSync(new URL('../dsh-bundle/cordis.patch.yml', import.meta.url), 'utf8')
-    for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHANNEL_ID', 'VK_ACCESS_TOKEN', 'VK_GROUP_ID', 'VK_GROUP_DOMAIN', 'SOCIAL_STATE_DIR', 'SOCIAL_MEDIA_INBOX', 'SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED', 'SOCIAL_AUTOPUBLISH_TELEGRAM']) {
+    for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHANNEL_ID', 'SOCIAL_STATE_DIR', 'SOCIAL_MEDIA_INBOX', 'SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED', 'SOCIAL_AUTOPUBLISH_TELEGRAM']) {
       assert.ok(patch.includes(name), `нет переменной ${name}`)
     }
+    assert.ok(!/VK_(ACCESS_TOKEN|GROUP_ID|GROUP_DOMAIN)/.test(patch), 'VK credentials не должны передаваться MCP')
     assert.ok(!/SOCIAL_PUBLISH_ENABLED:\s*['"]?true/.test(patch), 'публикация не должна быть включена в бандле')
     assert.ok(!/SOCIAL_ENABLE_PUBLISH_TOOL:\s*['"]?true/.test(patch), 'инструмент публикации не должен быть включён в бандле')
   })
 })
 
-describe('6. Статистика VK не выдаётся за проверенную', () => {
-  it('пустой ответ помечается как непроверенный', async () => {
-    const result = await m.server.callTool('vk_stats', {}, makeRouter())
-    assert.equal(result.verified, false)
-    assert.ok(typeof result.note === 'string' && result.note.length > 0)
-    assert.ok(result.raw !== undefined)
+describe('6. MCP ограничен Telegram @bukleb', () => {
+  it('не показывает VK-инструменты и чтение входящих обновлений', () => {
+    const names = m.server.listTools().map(tool => tool.name)
+    assert.ok(!names.some(name => name.startsWith('vk_')))
+    assert.ok(!names.includes('telegram_updates'))
+    const draftTool = m.server.listTools().find(tool => tool.name === 'draft_create')
+    assert.deepEqual(draftTool.inputSchema.properties.platform.enum, ['telegram'])
+  })
+
+  it('отклоняет вызов VK и создание VK-черновика даже при прямом вызове', async () => {
+    await assert.rejects(() => m.server.callTool('vk_stats', {}, makeRouter()), /tool_not_found/)
+    await assert.rejects(() => m.server.callTool('draft_create', { platform: 'vk', text: 'Не отправлять' }), /platform_not_allowed/)
+  })
+
+  it('не позволяет опубликовать ранее сохранённый VK-черновик через MCP', async () => {
+    const draft = m.drafts.createDraft({ platform: 'vk', text: 'Legacy draft' })
+    m.drafts.approveDraft(draft.id, 'owner')
+    process.env.SOCIAL_ENABLE_PUBLISH_TOOL = 'true'
+    process.env.SOCIAL_PUBLISH_ENABLED = 'true'
+    await assert.rejects(() => m.server.callTool('publish_draft', { draftId: draft.id }, makeRouter()), /platform_not_allowed/)
   })
 })
 
