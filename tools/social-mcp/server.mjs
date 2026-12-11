@@ -62,7 +62,7 @@ export async function callTool(name, args = {}, fetchImpl) {
       if (args.platform !== 'telegram') throw new SocialError('platform_not_allowed')
       return createDraft(args)
     case 'draft_list':
-      return listDrafts().filter(({ platform }) => platform === 'telegram').map(({ id, platform, status, target, createdAt, imagePath, text }) => ({ id, platform, status, target, createdAt, hasImage: Boolean(imagePath), preview: text.slice(0, 80) }))
+      return listDrafts().filter(({ platform }) => platform === 'telegram').map(({ id, platform, status, target, createdAt, imageStoredPath, text }) => ({ id, platform, status, target, createdAt, hasImage: Boolean(imageStoredPath), preview: text.slice(0, 80) }))
     case 'draft_show':
       return readDraft(args.draftId)
     case 'publish_draft': {
