@@ -8,6 +8,7 @@ on:
       - 'lib/smm/**'
       - 'lib/supabase/smm-admin.ts'
       - 'tests/smm-draft-ingress.test.ts'
+      - 'tests/smm-media-upload.test.ts'
       - 'package.json'
       - '.github/workflows/smm-scripts-check.yml'
   push:
@@ -20,6 +21,7 @@ on:
       - 'lib/smm/**'
       - 'lib/supabase/smm-admin.ts'
       - 'tests/smm-draft-ingress.test.ts'
+      - 'tests/smm-media-upload.test.ts'
       - 'package.json'
       - '.github/workflows/smm-scripts-check.yml'
 
@@ -65,6 +67,9 @@ jobs:
       - name: Offline SMM draft ingress tests
         run: npm run test:smm-draft-ingress
 
+      - name: Offline SMM media upload tests
+        run: npm run test:smm-media-upload
+
       - name: TypeScript
         run: npx tsc --noEmit
 
@@ -72,10 +77,13 @@ jobs:
         run: |
           npx eslint \
             app/api/smm/drafts/route.ts \
+            app/api/smm/media/route.ts \
             lib/smm/canonical.ts \
             lib/smm/draft-ingress.ts \
+            lib/smm/media-upload.ts \
             lib/supabase/smm-admin.ts \
-            tests/smm-draft-ingress.test.ts
+            tests/smm-draft-ingress.test.ts \
+            tests/smm-media-upload.test.ts
 
       - name: Production build
         env:

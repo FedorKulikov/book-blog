@@ -1311,3 +1311,12 @@ Bearer-аутентификацию, строгую проверку черно�
 - PR #124: отдельно документированы GitHub Actions Variables/Secrets и добавлен проектный Skill book-blog-marketing для DeepSeek Harness.
 - Документы PR #124 остаются в его собственной ветке; они не перенесены в PR #126 и не меняют его base/head.
 - Ни PR не слит; production, секреты, переменные, миграции и внешняя публикация не затрагивались.
+
+### 2026-12-04 — загрузка изображений через защищённый SMM endpoint
+
+- **Что требовалось:** закрыть разрыв в медиа-потоке — агент умел указывать Storage path и hash в payload, но не имел отдельного API для безопасной загрузки бинарного файла.
+- **Что сделано:** добавлен POST `/api/smm/media`; он принимает raw JPEG/PNG до 10 MiB, сверяет бинарную сигнатуру, считает SHA-256, создаёт случайный UUID path в приватном bucket `smm` с `upsert=false` и возвращает метаданные файла для draft payload. Повторно используются `SMM_DRAFT_TOKEN`, серверный Supabase key и DB rate-limit (10 media uploads за 60 секунд; draft ingress — 30). Ответ Storage проверяется по фактическому path. Добавлены offline-тесты, npm script, CI и ESLint; обновлена архитектура и журнал.
+- **Как сделано:** отдельная ветка `smm/pr-media-upload` от PR #126. Вход не принимает произвольный путь/имя, URL, MIME вне JPEG/PNG, чтение/список/удаление. Supabase key остаётся только на сервере.
+- **Проверки:** подготовлены offline-тесты для авторизации, размера, сигнатуры/MIME, SHA-256, rate limit и ошибок Storage. GitHub Actions [PR run #74](https://github.com/FedorKulikov/book-blog/actions/runs/47291672566) завершился success: node --check, оба offline test suite, TypeScript, ESLint и production build. Реальные Storage, Telegram/VK API и публикации не использовались.
+- **Что осталось:** bucket `smm` создаётся только миграцией PR #129, которая не применена. Orphan objects пока не удаляются автоматически; формат ограничен JPEG/PNG.
+- **Публикация:** работа остаётся в отдельном PR #131; `main`, Production DB/Storage, credentials и публикации не менялись.

@@ -18,7 +18,8 @@
     "test:tags": "tsx --test tests/tag-utils.test.ts",
     "test:book-seo": "tsx --test tests/book-seo.test.ts",
     "test:book-description-enrichment": "tsx --test tests/book-description-enrichment.test.ts",
-    "test:smm-draft-ingress": "tsx --test tests/smm-draft-ingress.test.ts"
+    "test:smm-draft-ingress": "tsx --test tests/smm-draft-ingress.test.ts",
+    "test:smm-media-upload": "tsx --test tests/smm-media-upload.test.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
