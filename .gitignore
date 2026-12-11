@@ -51,3 +51,6 @@ browser-screenshots/
 *.log
 .next-start.log
 
+
+# tools/social-mcp: зависимости MCP-сервера
+tools/social-mcp/node_modules/
