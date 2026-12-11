@@ -1,0 +1,35 @@
+# Подключение MCP-сервера «Хлеба и букв» к DeepSeek Harness.
+# Бандл только конфигурационный: своего кода у него нет, он лишь регистрирует
+# уже установленный @deepseek-ai/dsh-mcp-client со stdio-транспортом.
+#
+# Токены НЕ хранятся в этом файле: значения берутся из окружения процесса DSH
+# через !!js. Если в вашей версии DSH credentials хранятся иначе, замените
+# выражения на ссылки на записи credentials — синтаксис смотрите в README
+# пакета @deepseek-ai/dsh-credentials.
+#
+# SOCIAL_MCP_SERVER_PATH — абсолютный путь к tools/social-mcp/server.mjs
+# в клоне репозитория.
+- insert:
+    - id: mcp-book-blog-social
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: social
+        transport: stdio
+        command: node
+        args:
+          - !!js process.env.SOCIAL_MCP_SERVER_PATH
+        env:
+          TELEGRAM_BOT_TOKEN: !!js process.env.TELEGRAM_BOT_TOKEN
+          TELEGRAM_CHANNEL_ID: !!js process.env.TELEGRAM_CHANNEL_ID
+          TELEGRAM_CHANNEL_USERNAME: !!js process.env.TELEGRAM_CHANNEL_USERNAME
+          SOCIAL_STATE_DIR: !!js process.env.SOCIAL_STATE_DIR
+          # Каталог редакционных материалов: изображения разрешены только из него.
+          SOCIAL_MEDIA_INBOX: !!js process.env.SOCIAL_MEDIA_INBOX
+          # Два разных флага, не путать:
+          #  SOCIAL_ENABLE_PUBLISH_TOOL — регистрировать ли инструмент публикации (по умолчанию выкл);
+          #  SOCIAL_PUBLISH_ENABLED     — разрешена ли сама отправка.
+          SOCIAL_ENABLE_PUBLISH_TOOL: !!js process.env.SOCIAL_ENABLE_PUBLISH_TOOL
+          SOCIAL_PUBLISH_ENABLED: !!js process.env.SOCIAL_PUBLISH_ENABLED
+          # Отдельный opt-in на самостоятельную публикацию только в Telegram.
+          SOCIAL_AUTOPUBLISH_TELEGRAM: !!js process.env.SOCIAL_AUTOPUBLISH_TELEGRAM
+        failOnStartupError: true

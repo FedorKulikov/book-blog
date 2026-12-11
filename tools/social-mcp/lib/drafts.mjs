@@ -1,0 +1,219 @@
+// Черновики, состояния и гейт публикации.
+//
+// Состояния: draft → sending → published | failed | unknown
+//  - повтор запрещён для sending, unknown, published;
+//  - после failed нужна новая отметка владельца;
+//  - предварительные проверки (права бота, domain сообщества) при сбое дают failed:
+//    публикация ещё не выполнялась;
+//  - unknown остаётся только для сетевого сбоя непосредственно при отправке.
+// Идентификатор черновика проверяется как UUID до любой файловой операции.
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { approvalsDir, append, draftsDir, stateDir } from './journal.mjs'
+import { assertDraftId } from './ids.mjs'
+import { copyImageIntoDraftStorage, readVerifiedDraftImage } from './media.mjs'
+import {
+  SocialError, assertTelegramCanPost, assertTelegramTarget, assertVkTarget, config,
+  telegram, telegramSendPhoto, vk, vkAssertDomain, vkUploadWallPhoto,
+} from './api.mjs'
+
+const FORBIDDEN_TO_REPEAT = new Set(['sending', 'unknown', 'published'])
+const API_ERROR_CODES = new Set(['telegram_api_error', 'vk_api_error', 'telegram_post_right_missing'])
+
+export function canonical(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+  if (value && typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}'
+  }
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new SocialError('canonical_number_forbidden')
+  return JSON.stringify(value === undefined ? null : value)
+}
+
+export const payloadHash = (payload) => createHash('sha256').update(canonical(payload), 'utf8').digest('hex')
+
+const draftPath = (id) => join(draftsDir(), assertDraftId(id) + '.json')
+const approvalPath = (id) => join(approvalsDir(), assertDraftId(id) + '.json')
+
+function readJson(path, code) {
+  if (!existsSync(path)) throw new SocialError(code)
+  try { return JSON.parse(readFileSync(path, 'utf8')) } catch { throw new SocialError('state_corrupted') }
+}
+
+const writeDraft = (draft) => {
+  mkdirSync(draftsDir(), { recursive: true })
+  writeFileSync(draftPath(draft.id), JSON.stringify(draft, null, 2), 'utf8')
+  return draft
+}
+
+export function createDraft(input = {}) {
+  const platform = String(input.platform || '')
+  if (platform !== 'telegram' && platform !== 'vk') throw new SocialError('platform_not_allowed')
+  const text = String(input.text || '').trim()
+  if (!text) throw new SocialError('text_required')
+  if (text.length > 4096) throw new SocialError('text_too_long')
+  // Telegram Bot API ограничивает подпись фотографии 1024 символами.
+  // Array.from считает Unicode code points, не UTF-16 code units.
+  const hasImageInput = Boolean(String(input.imagePath ?? '').trim())
+  const captionLength = Array.from(text).length
+  if (platform === 'telegram' && hasImageInput && captionLength > 1024) {
+    throw new SocialError('telegram_caption_too_long', String(captionLength))
+  }
+  const attachments = input.attachments ?? []
+  if (!Array.isArray(attachments) || attachments.length > 0) throw new SocialError('attachments_not_supported_yet')
+
+  const id = randomUUID()
+  // Копия делается до записи черновика: публикуется только сохранённый файл.
+  const image = copyImageIntoDraftStorage(id, input.imagePath)
+  const { telegramChatId, vkGroupId } = config()
+  const payload = {
+    platform,
+    text,
+    imageSha256: image?.sha256 ?? null,
+    imageBytes: image?.bytes ?? null,
+    scheduledAt: input.scheduledAt ? String(input.scheduledAt) : null,
+    target: platform === 'telegram' ? String(telegramChatId || '') : `-${vkGroupId || ''}`,
+  }
+  const draft = {
+    id,
+    ...payload,
+    imageStoredPath: image?.storedPath ?? null,
+    payloadHash: payloadHash(payload),
+    status: 'draft',
+    createdAt: new Date().toISOString(),
+  }
+  writeDraft(draft)
+  append({ op: 'draft_create', draftId: id, platform, textLength: text.length, imageSha256: image?.sha256 ?? null })
+  return draft
+}
+
+export function listDrafts() {
+  if (!existsSync(draftsDir())) return []
+  return readdirSync(draftsDir()).filter((f) => f.endsWith('.json')).map((f) => readJson(join(draftsDir(), f), 'state_corrupted'))
+}
+
+export const readDraft = (id) => readJson(draftPath(id), 'draft_not_found')
+
+export function approvalState(id) {
+  const path = approvalPath(id)
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
+}
+
+export function approveDraft(id, owner) {
+  const draft = readDraft(id)
+  const approval = { draftId: draft.id, payloadHash: draft.payloadHash, approvedBy: String(owner || 'owner'), approvedAt: new Date().toISOString() }
+  mkdirSync(approvalsDir(), { recursive: true })
+  writeFileSync(approvalPath(draft.id), JSON.stringify(approval, null, 2), 'utf8')
+  append({ op: 'draft_approve', draftId: draft.id, approvedBy: approval.approvedBy })
+  return approval
+}
+
+export function revokeDraft(id) {
+  const draftId = assertDraftId(id)
+  const path = approvalPath(draftId)
+  if (existsSync(path)) rmSync(path)
+  append({ op: 'draft_revoke', draftId })
+  return { draftId, approved: false }
+}
+
+export function resolveUnknown(id, resolution, data = {}) {
+  const draftId = assertDraftId(id)
+  const draft = readDraft(draftId)
+  if (draft.status !== 'unknown') throw new SocialError('draft_not_unknown', draft.status)
+  if (resolution === 'published') {
+    const updated = writeDraft({ ...draft, status: 'published', externalId: data.externalId ?? null, postUrl: data.postUrl ?? null, resolvedAt: new Date().toISOString(), resolvedBy: data.owner || 'owner' })
+    append({ op: 'resolve_unknown', draftId, result: 'published' })
+    return updated
+  }
+  if (resolution === 'absent') {
+    const updated = writeDraft({ ...draft, status: 'failed', failedAt: new Date().toISOString(), lastError: 'unknown_confirmed_absent', resolvedBy: data.owner || 'owner' })
+    append({ op: 'resolve_unknown', draftId, result: 'absent' })
+    return updated
+  }
+  throw new SocialError('resolve_mode_invalid', String(resolution))
+}
+
+function acquireLock(id) {
+  const root = join(stateDir(), 'locks')
+  mkdirSync(root, { recursive: true })
+  const dir = join(root, assertDraftId(id))
+  try {
+    mkdirSync(dir)
+    return dir
+  } catch (error) {
+    if (error?.code === 'EEXIST') throw new SocialError('draft_busy')
+    throw error
+  }
+}
+
+const releaseLock = (dir) => rmSync(dir, { recursive: true, force: true })
+
+function telegramLink(messageId) {
+  const username = process.env.TELEGRAM_CHANNEL_USERNAME || ''
+  const chatId = config().telegramChatId.replace('-100', '')
+  return username ? `https://t.me/${username}/${messageId}` : `https://t.me/c/${chatId}/${messageId}`
+}
+
+export async function publishDraft(id, fetchImpl) {
+  const draft = readDraft(id)
+  if (FORBIDDEN_TO_REPEAT.has(draft.status)) throw new SocialError('publish_state_forbidden', draft.status)
+
+  // Автопубликация включается владельцем отдельным флагом и действует только
+  // для Telegram. VK и ручной режим по-прежнему требуют отметку владельца.
+  const autonomousTelegram = draft.platform === 'telegram'
+    && process.env.SOCIAL_AUTOPUBLISH_TELEGRAM === 'true'
+  if (!autonomousTelegram) {
+    const approval = approvalState(draft.id)
+    if (!approval) throw new SocialError('publish_requires_owner_approval')
+    if (approval.payloadHash !== draft.payloadHash) throw new SocialError('approval_hash_mismatch')
+    if (draft.status === 'failed' && !(Date.parse(approval.approvedAt) > Date.parse(draft.failedAt || 0))) {
+      throw new SocialError('publish_requires_fresh_approval')
+    }
+  }
+  // Это общий сетевой выключатель: автопубликация невозможна без него.
+  if (process.env.SOCIAL_PUBLISH_ENABLED !== 'true') throw new SocialError('publish_disabled')
+
+  const lock = acquireLock(draft.id)
+  let sending = null
+  let phase = 'preflight'
+  try {
+    sending = writeDraft({ ...draft, status: 'sending', sendingStartedAt: new Date().toISOString(), attempts: (draft.attempts || 0) + 1 })
+    const verifiedImage = readVerifiedDraftImage(draft.imageStoredPath, draft.imageSha256, draft.imageBytes)
+
+    if (draft.platform === 'telegram') {
+      assertTelegramTarget(draft.target)
+      await assertTelegramCanPost(fetchImpl)
+      phase = 'send'
+      const result = draft.imageStoredPath
+        ? await telegramSendPhoto(draft.target, draft.imageStoredPath, draft.text, fetchImpl, verifiedImage)
+        : await telegram('sendMessage', { chat_id: draft.target, text: draft.text }, fetchImpl)
+      const messageId = result?.message_id ?? null
+      const updated = writeDraft({ ...sending, status: 'published', externalId: messageId, postUrl: messageId ? telegramLink(messageId) : null, publishedAt: new Date().toISOString() })
+      append({ op: 'publish_result', draftId: draft.id, platform: 'telegram', outcome: 'published', externalId: messageId, postUrl: updated.postUrl })
+      return updated
+    }
+
+    assertVkTarget(draft.target)
+    await vkAssertDomain(fetchImpl)
+    const params = { owner_id: draft.target, from_group: 1, message: draft.text }
+    if (draft.scheduledAt) params.publish_date = Math.floor(Date.parse(draft.scheduledAt) / 1000)
+    if (draft.imageStoredPath) params.attachments = await vkUploadWallPhoto(draft.imageStoredPath, fetchImpl, verifiedImage)
+    // До wall.post сетевой сбой означает failed: запись ещё не отправлялась.
+    phase = 'send'
+    const result = await vk('wall.post', params, fetchImpl)
+    const postId = result?.post_id ?? null
+    const updated = writeDraft({ ...sending, status: 'published', externalId: postId, postUrl: postId ? `https://vk.com/wall${draft.target}_${postId}` : null, publishedAt: new Date().toISOString() })
+    append({ op: 'publish_result', draftId: draft.id, platform: 'vk', outcome: 'published', externalId: postId, postUrl: updated.postUrl })
+    return updated
+  } catch (error) {
+    // До отправки — failed (ничего не ушло). Ошибка API — failed. Только сетевой
+    // сбой во время самой отправки даёт unknown.
+    const definite = phase === 'preflight' || API_ERROR_CODES.has(error?.code)
+    const status = definite ? 'failed' : 'unknown'
+    writeDraft({ ...sending, status, ...(status === 'failed' ? { failedAt: new Date().toISOString() } : {}), lastError: error?.code ?? 'error' })
+    append({ op: 'publish_result', draftId: draft.id, platform: draft.platform, outcome: status, phase, code: error?.code ?? 'error' })
+    throw error
+  } finally {
+    releaseLock(lock)
+  }
+}

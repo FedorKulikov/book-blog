@@ -1,0 +1,14 @@
+{
+  "name": "@local/book-blog-social-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP-сервер «Хлеба и букв» для управления Telegram и VK через официальные API",
+  "bin": { "book-blog-social-mcp": "./server.mjs" },
+  "scripts": {
+    "start": "node server.mjs",
+    "owner": "node owner.mjs",
+    "test": "node --test \"test/**/*.test.mjs\""
+  },
+  "engines": { "node": ">=20" }
+}

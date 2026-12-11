@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+// MCP-сервер «Хлеба и букв»: JSON-RPC 2.0 поверх stdio, без внешних зависимостей.
+//
+// Инструмент публикации отключён по умолчанию. Причина: локальное одобрение
+// владельцем выполняется в той же учётной записи ОС, что и агент, и надёжной
+// границей полномочий не является. Пока такая граница не обеспечена процессом
+// или учётной записью владельца, publish_draft не регистрируется вовсе.
+// Включение — только осознанным действием: SOCIAL_ENABLE_PUBLISH_TOOL=true.
+import { createInterface } from 'node:readline'
+import {
+  SocialError, config, telegram, telegramBotRights,
+} from './lib/api.mjs'
+import { createDraft, listDrafts, publishDraft, readDraft } from './lib/drafts.mjs'
+import { tail } from './lib/journal.mjs'
+
+const PROTOCOL_VERSION = '2024-11-05'
+const SERVER_INFO = { name: 'book-blog-social', version: '0.2.0' }
+const publishToolEnabled = () => process.env.SOCIAL_ENABLE_PUBLISH_TOOL === 'true'
+
+const stringField = (description) => ({ type: 'string', description })
+const objectSchema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
+
+export const BASE_TOOLS = [
+  { name: 'social_status', description: 'Состояние только Telegram-канала @bukleb и права бота.', inputSchema: objectSchema({}) },
+  { name: 'journal_tail', description: 'Последние записи журнала операций.', inputSchema: objectSchema({ limit: { type: 'integer', minimum: 1, maximum: 200 } }) },
+  { name: 'telegram_bot_rights', description: 'Права собственного бота в целевом канале: getMe и getChatMember.', inputSchema: objectSchema({}) },
+  { name: 'telegram_channel_info', description: 'Данные подключённого канала и число подписчиков.', inputSchema: objectSchema({}) },
+  { name: 'draft_create', description: 'Создать Telegram-черновик для канала @bukleb. Публикация не выполняется.', inputSchema: objectSchema({ platform: { type: 'string', enum: ['telegram'] }, text: stringField('Текст публикации'), imagePath: stringField('Локальный файл внутри SOCIAL_MEDIA_INBOX; URL и Telegram file_id не поддерживаются. С изображением текст не длиннее 1024 символов'), scheduledAt: stringField('ISO-дата отложенной публикации') }, ['platform', 'text']) },
+  { name: 'draft_list', description: 'Список черновиков и их статусов.', inputSchema: objectSchema({}) },
+  { name: 'draft_show', description: 'Показать черновик полностью.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']) },
+]
+
+export const PUBLISH_TOOL = {
+  name: 'publish_draft',
+  description: 'Опубликовать черновик. Инструмент выключен по умолчанию; автономная публикация без поштучного одобрения доступна только для Telegram при явном SOCIAL_AUTOPUBLISH_TELEGRAM=true и SOCIAL_PUBLISH_ENABLED=true.',
+  inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']),
+}
+
+export const listTools = () => (publishToolEnabled() ? [...BASE_TOOLS, PUBLISH_TOOL] : BASE_TOOLS)
+
+export async function callTool(name, args = {}, fetchImpl) {
+  if (name === 'publish_draft' && !publishToolEnabled()) throw new SocialError('publish_tool_disabled')
+  switch (name) {
+    case 'social_status': {
+      try {
+        return { telegram: { ok: true, ...(await telegramBotRights(fetchImpl)), chatId: config().telegramChatId } }
+      } catch (error) {
+        return { telegram: { ok: false, code: error.code ?? 'error' } }
+      }
+    }
+    case 'journal_tail':
+      return tail(args.limit ?? 20)
+    case 'telegram_bot_rights':
+      return telegramBotRights(fetchImpl)
+    case 'telegram_channel_info': {
+      const rights = await telegramBotRights(fetchImpl)
+      const chat = await telegram('getChat', { chat_id: config().telegramChatId }, fetchImpl)
+      const count = await telegram('getChatMemberCount', { chat_id: config().telegramChatId }, fetchImpl)
+      return { title: chat?.title ?? null, type: chat?.type ?? null, subscribers: count ?? null, bot: rights.botUsername, canPostMessages: rights.canPostMessages }
+    }
+    case 'draft_create':
+      if (args.platform !== 'telegram') throw new SocialError('platform_not_allowed')
+      return createDraft(args)
+    case 'draft_list':
+      return listDrafts().filter(({ platform }) => platform === 'telegram').map(({ id, platform, status, target, createdAt, imageStoredPath, text }) => ({ id, platform, status, target, createdAt, hasImage: Boolean(imageStoredPath), preview: text.slice(0, 80) }))
+    case 'draft_show':
+      return readDraft(args.draftId)
+    case 'publish_draft': {
+      const draft = readDraft(args.draftId)
+      if (draft.platform !== 'telegram') throw new SocialError('platform_not_allowed')
+      return publishDraft(args.draftId, fetchImpl)
+    }
+    default:
+      throw new SocialError('tool_not_found', String(name))
+  }
+}
+
+const respond = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
+const respondError = (id, code, message, data) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } }) + '\n')
+
+export async function handleMessage(message, fetchImpl) {
+  const { id, method, params } = message ?? {}
+  if (method === 'initialize') return respond(id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO })
+  if (method === 'notifications/initialized' || method === 'initialized') return
+  if (method === 'ping') return respond(id, {})
+  if (method === 'tools/list') return respond(id, { tools: listTools() })
+  if (method === 'tools/call') {
+    try {
+      const result = await callTool(params?.name, params?.arguments ?? {}, fetchImpl)
+      return respond(id, { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] })
+    } catch (error) {
+      const code = error instanceof SocialError ? error.code : 'internal_error'
+      return respond(id, { content: [{ type: 'text', text: JSON.stringify({ error: code, detail: error?.detail ?? null }) }], isError: true })
+    }
+  }
+  return respondError(id, -32601, 'Method not found')
+}
+
+const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop())
+if (isMain) {
+  const rl = createInterface({ input: process.stdin })
+  rl.on('line', (line) => {
+    const text = line.trim()
+    if (!text) return
+    let message = null
+    try { message = JSON.parse(text) } catch { return respondError(null, -32700, 'Parse error') }
+    handleMessage(message).catch((error) => respondError(message?.id ?? null, -32603, 'Internal error', String(error?.message ?? error)))
+  })
+}
