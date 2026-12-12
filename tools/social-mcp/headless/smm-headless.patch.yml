@@ -1,0 +1,36 @@
+# Headless-overlay для Phase 1 автоматизации @bukleb.
+#
+# Назначение: подключить Telegram-only Social MCP к встроенному профилю
+# `headless`, не меняя профиль `desktop`.
+#
+# Запуск (read-only проверка):
+#   dsh --profile headless --patch <этот файл> "проверь social_status, journal_tail, draft_list"
+#
+# Секретов здесь нет:
+#   * токен бота берётся из хранилища DSH по ссылке ${credential:TELEGRAM_BOT_TOKEN};
+#   * SOCKS-адрес, каталог состояния и адресат канала — не секреты.
+#
+# Phase 1: инструмент публикации выключен (SOCIAL_ENABLE_PUBLISH_TOOL=false),
+# сетевой выключатель публикации тоже выключен. Это техническая блокировка:
+# publish_draft не регистрируется вовсе. В Phase 2 флаги переключаются здесь,
+# а не в профиле desktop.
+- insert:
+    - id: mcp-book-blog-social-headless
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: social
+        transport: stdio
+        command: node
+        args:
+          - C:\Users\Fedor\projects\book-blog\tools\social-mcp\server.mjs
+        env:
+          TELEGRAM_BOT_TOKEN: ${credential:TELEGRAM_BOT_TOKEN}
+          TELEGRAM_CHANNEL_ID: "@bukleb"
+          TELEGRAM_CHANNEL_USERNAME: bukleb
+          SOCIAL_SOCKS_PROXY: socks5://127.0.0.1:10808
+          SOCIAL_STATE_DIR: C:\Users\Fedor\.dsh\social
+          SOCIAL_ENABLE_PUBLISH_TOOL: "false"
+          SOCIAL_PUBLISH_ENABLED: "false"
+          SOCIAL_AUTOPUBLISH_TELEGRAM: "false"
+        cwd: C:\Users\Fedor\projects\book-blog
+        failOnStartupError: true
