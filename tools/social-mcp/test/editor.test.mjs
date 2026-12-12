@@ -735,3 +735,82 @@ describe('21. Безопасный повтор заблокированного
     assert.equal(candidate.topic.source, NEWS_SOURCE)
   })
 })
+
+describe('23. Режим планирования --plan-only (Phase 4A)', () => {
+  const agentText = () => {
+    const file = join(dir, 'agent-post.txt')
+    writeFileSync(file, 'Оригинальный текст агента по теме.\n\nЛента: https://bukleb.ru/news\n')
+    return file
+  }
+
+  it('выбирает тему, сохраняет кандидата и не трогает состояние', () => {
+    writeFixtures()
+
+    const result = runCli(['--plan-only'])
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.planOnly, true)
+    assert.equal(summary.stateUnchanged, true)
+    assert.equal(summary.decision, null)
+    assert.ok(summary.selected.key)
+
+    const candidate = JSON.parse(readFileSync(join(summary.workDir, 'candidate.json'), 'utf8'))
+    assert.equal(candidate.topic.key, summary.selected.key)
+    assert.equal(summary.topicKeyForPost, summary.selected.key)
+    assert.ok(!existsSync(join(summary.workDir, 'decision.json')), 'гейт не запускается')
+    assert.ok(!existsSync(join(work, 'rotation.json')))
+    assert.ok(!existsSync(join(work, 'used-topics.json')))
+    assert.ok(!existsSync(join(work, 'initialized.json')))
+  })
+
+  it('не меняет уже существующее состояние', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    const rotation = `${JSON.stringify({ lastKind: 'book', lastQuestionIndex: 2, updatedAt: '2026-12-12T00:00:00.000Z' }, null, 2)}\n`
+    const used = `${JSON.stringify({ keys: ['abc'] }, null, 2)}\n`
+    const marker = `${JSON.stringify({ initializedAt: '2026-12-12T00:00:00.000Z', version: 1 }, null, 2)}\n`
+    writeFileSync(join(work, 'rotation.json'), rotation)
+    writeFileSync(join(work, 'used-topics.json'), used)
+    writeFileSync(join(work, 'initialized.json'), marker)
+
+    const result = runCli(['--plan-only'])
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(readFileSync(join(work, 'rotation.json'), 'utf8'), rotation)
+    assert.equal(readFileSync(join(work, 'used-topics.json'), 'utf8'), used)
+    assert.equal(readFileSync(join(work, 'initialized.json'), 'utf8'), marker)
+  })
+
+  it('ключ темы из плана принимается последующим --post-file --topic-key', () => {
+    writeFixtures()
+    const plan = JSON.parse(runCli(['--plan-only']).stdout)
+
+    const result = runCli(['--post-file', agentText(), '--topic-key', plan.selected.key])
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.topicKeyBound, true)
+    assert.equal(summary.selected.key, plan.selected.key)
+    assert.equal(summary.decision.code, 'dry_run')
+    assert.equal(summary.topicMarkedUsed, true)
+  })
+
+  it('недоступные источники в plan-only дают код 2 без кандидата', () => {
+    mkdirSync(fixtures, { recursive: true })
+
+    const result = runCli(['--plan-only'])
+
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(JSON.parse(result.stdout).selected, null)
+  })
+
+  it('--plan-only несовместим с --post-file', () => {
+    writeFixtures()
+
+    const result = runCli(['--plan-only', '--post-file', agentText()])
+
+    assert.equal(result.status, 2, result.stdout)
+    assert.match(result.stderr, /--plan-only несовместим/)
+  })
+})

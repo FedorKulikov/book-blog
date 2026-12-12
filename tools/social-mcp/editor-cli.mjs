@@ -45,6 +45,12 @@ const checkLinks = !argv.includes('--no-link-check')
 const bookFactLimit = Number(valueOf('--book-fact-limit') ?? 10)
 const postFile = valueOf('--post-file')
 const topicKey = valueOf('--topic-key')
+// Режим планирования: собрать источники и выбрать тему, но не запускать гейт и
+// не трогать состояние (used-topics.json, rotation.json, initialized.json).
+const planOnly = argv.includes('--plan-only')
+if (planOnly && (postFile || topicKey)) {
+  fail('--plan-only несовместим с --post-file/--topic-key: план и публикация текста — разные шаги', 2)
+}
 // Текст агента применяется только к явно указанной теме: без ключа прогон
 // останавливается, чтобы текст не «прилип» к случайной теме ротации.
 if (postFile && !topicKey) {
@@ -214,7 +220,15 @@ const summary = {
 let exitCode = 1
 if (collected.errors.filter((error) => ['news', 'books', 'discussions'].includes(error.source)).length >= 3) {
   exitCode = 2
-} else if (topic) {
+} else if (planOnly && topic) {
+  // План: сохраняем кандидата и его ключ, гейт не запускаем, состояние не меняем.
+  ensureRunDir()
+  writeFileSync(join(runDir, 'candidate.json'), JSON.stringify({ topic, considered: candidates }, null, 2))
+  summary.planOnly = true
+  summary.stateUnchanged = true
+  summary.topicKeyForPost = topic.key
+  exitCode = 0
+} else if (!planOnly && topic) {
   // --post-file позволяет подставить текст, написанный агентом DSH (Phase 3):
   // он проходит тот же гейт и то же состояние, что и шаблонный текст.
   const composed = postFile
@@ -258,8 +272,9 @@ if (collected.errors.filter((error) => ['news', 'books', 'discussions'].includes
 }
 
 // Маркер инициализации появляется, когда оба файла состояния уже созданы:
-// с этого момента их пропажа считается потерей истории.
-if (existsSync(usedFile) && existsSync(rotationFile)) {
+// с этого момента их пропажа считается потерей истории. В режиме --plan-only
+// состояние не трогаем вовсе.
+if (!planOnly && existsSync(usedFile) && existsSync(rotationFile)) {
   writeFileSync(markerFile, JSON.stringify({ initializedAt: now.toISOString(), version: 1 }, null, 2))
 }
 summary.initialized = existsSync(markerFile)
