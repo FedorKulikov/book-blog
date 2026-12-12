@@ -625,11 +625,113 @@ describe('20. Качество редактора (Phase 2D)', () => {
     const file = join(dir, 'agent-post.txt')
     writeFileSync(file, 'Оригинальный текст агента о книге.\n\nКаталог: https://bukleb.ru/books\n')
 
-    const result = runCli(['--post-file', file])
+    const result = runCli(['--post-file', file, '--topic-key', sourceHash('https://lgz.ru/article/fresh-one')])
 
     assert.equal(result.status, 0, result.stderr)
     const summary = JSON.parse(result.stdout)
     assert.equal(summary.post.claims.composedBy, 'agent')
     assert.match(readFileSync(join(summary.workDir, 'post.txt'), 'utf8'), /Оригинальный текст агента/)
+  })
+})
+
+describe('21. Безопасный повтор заблокированного прогона (Phase 3B.1)', () => {
+  const NEWS_SOURCE = 'https://lgz.ru/article/fresh-one'
+  const writeAgentText = () => {
+    const file = join(dir, 'agent-post.txt')
+    writeFileSync(file, 'Текст агента о теме.\n\nКаталог: https://bukleb.ru/books\n')
+    return file
+  }
+  const seedState = () => {
+    mkdirSync(work, { recursive: true })
+    const rotationPath = join(work, 'rotation.json')
+    const rotation = `${JSON.stringify({ lastKind: 'news', lastQuestionIndex: 1, updatedAt: '2026-12-12T00:00:00.000Z' }, null, 2)}\n`
+    writeFileSync(rotationPath, rotation)
+    writeFileSync(join(work, 'used-topics.json'), `${JSON.stringify({ keys: [] }, null, 2)}\n`)
+    writeFileSync(join(work, 'initialized.json'), `${JSON.stringify({ initializedAt: '2026-12-12T00:00:00.000Z', version: 1 }, null, 2)}\n`)
+    return { rotationPath, rotation }
+  }
+  const seedPublishedStore = () => {
+    const at = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    const draft = {
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      platform: 'telegram',
+      text: 'Прежний пост\n\nhttps://bukleb.ru/books',
+      target: '@bukleb',
+      status: 'published',
+      createdAt: at,
+      publishedAt: at,
+    }
+    mkdirSync(join(store, 'drafts'), { recursive: true })
+    writeFileSync(join(store, 'drafts', `${draft.id}.json`), JSON.stringify(draft, null, 2))
+    writeFileSync(join(store, 'journal.jsonl'), `${JSON.stringify({ op: 'publish_result', draftId: draft.id, outcome: 'published', at })}\n`)
+  }
+
+  it('блокирующая причина (минимальный интервал) не меняет ротацию и список тем', () => {
+    writeFixtures()
+    seedPublishedStore()
+    const { rotationPath, rotation } = seedState()
+    const usedBefore = readFileSync(join(work, 'used-topics.json'), 'utf8')
+
+    const result = runCli()
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.ok(summary.policyReasons.includes('min_interval_not_reached'), JSON.stringify(summary.decision))
+    assert.equal(summary.stateUnchanged, true)
+    assert.equal(summary.topicMarkedUsed, false)
+    assert.equal(readFileSync(rotationPath, 'utf8'), rotation, 'rotation.json не должен меняться')
+    assert.equal(readFileSync(join(work, 'used-topics.json'), 'utf8'), usedBefore)
+  })
+
+  it('--post-file без --topic-key останавливает прогон без артефактов', () => {
+    writeFixtures()
+    const file = writeAgentText()
+
+    const result = runCli(['--post-file', file])
+
+    assert.equal(result.status, 5, result.stdout)
+    assert.match(result.stderr, /--topic-key/)
+    assert.ok(!existsSync(join(work, 'runs')))
+  })
+
+  it('--post-file с чужим --topic-key останавливает прогон', () => {
+    writeFixtures()
+    const file = writeAgentText()
+
+    const result = runCli(['--post-file', file, '--topic-key', 'f'.repeat(64)])
+
+    assert.equal(result.status, 5, result.stdout)
+    assert.match(result.stderr, /не найдена среди кандидатов/)
+    assert.ok(!existsSync(join(work, 'runs')))
+  })
+
+  it('--topic-key уже использованной темы останавливает прогон', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    writeFileSync(join(work, 'used-topics.json'), JSON.stringify({ keys: [sourceHash(NEWS_SOURCE)] }))
+    const file = writeAgentText()
+
+    const result = runCli(['--post-file', file, '--topic-key', sourceHash(NEWS_SOURCE)])
+
+    assert.equal(result.status, 5, result.stdout)
+    assert.match(result.stderr, /уже использована/)
+    assert.ok(!existsSync(join(work, 'runs')))
+  })
+
+  it('--topic-key привязывает текст агента к указанной теме', () => {
+    writeFixtures()
+    const file = writeAgentText()
+    const key = sourceHash(NEWS_SOURCE)
+
+    const result = runCli(['--post-file', file, '--topic-key', key])
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.topicKeyBound, true)
+    assert.equal(summary.selected.key, key)
+    assert.equal(summary.decision.code, 'dry_run')
+    const candidate = JSON.parse(readFileSync(join(summary.workDir, 'candidate.json'), 'utf8'))
+    assert.equal(candidate.topic.key, key)
+    assert.equal(candidate.topic.source, NEWS_SOURCE)
   })
 })

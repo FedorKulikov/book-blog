@@ -44,6 +44,12 @@ const fixturesDir = valueOf('--fixtures')
 const checkLinks = !argv.includes('--no-link-check')
 const bookFactLimit = Number(valueOf('--book-fact-limit') ?? 10)
 const postFile = valueOf('--post-file')
+const topicKey = valueOf('--topic-key')
+// Текст агента применяется только к явно указанной теме: без ключа прогон
+// останавливается, чтобы текст не «прилип» к случайной теме ротации.
+if (postFile && !topicKey) {
+  fail('--post-file требует --topic-key: текст нельзя применить к произвольной теме — прогон остановлен', 5)
+}
 
 // Маркер инициализации: после первого успешного прогона хранилище считается
 // созданным, и пропажа любого файла состояния означает потерю истории — это
@@ -99,7 +105,16 @@ const bookKey = (id) => sourceHash(`${SITE_BASE}/book/${id}`)
 
 const runId = new Date().toISOString().replace(/[:.]/g, '-')
 const runDir = join(workRoot, 'runs', runId)
-mkdirSync(runDir, { recursive: true })
+// Каталог прогона создаётся только перед записью артефактов: fail-closed выходы
+// не должны оставлять после себя ни файлов, ни следов в состоянии.
+let runDirReady = false
+const ensureRunDir = () => {
+  if (!runDirReady) {
+    mkdirSync(runDir, { recursive: true })
+    runDirReady = true
+  }
+  return runDir
+}
 
 // Офлайн-режим: те же страницы, страницы книг и первоисточники из файлов
 // <path>.html относительно каталога фикстур.
@@ -149,7 +164,23 @@ const factsById = new Map([...collected.books, ...collected.discussedBooks].map(
 const books = collected.discussions.books.map((item) => factsById.get(item.id)).filter(Boolean)
 
 const candidates = buildCandidates({ news: newsWithFacts, books, discussions: collected.discussions, now, freshDays })
-const { topic, kind, skipped, order } = selectTopic({ candidates, used, lastKind })
+const selection = selectTopic({ candidates, used, lastKind })
+let { topic, kind } = selection
+const { skipped, order } = selection
+
+// Привязка текста к конкретной теме: ключ обязан соответствовать существующему
+// и ещё не использованному кандидату, иначе прогон останавливается без записей.
+if (topicKey) {
+  const bound = candidates.find((candidate) => candidate.key === topicKey)
+  if (!bound) {
+    fail('--topic-key: тема с таким ключом не найдена среди кандидатов (устаревший или неверный ключ) — прогон остановлен', 5)
+  }
+  if (usedSet.has(topicKey)) {
+    fail('--topic-key: тема уже использована — прогон остановлен', 5)
+  }
+  topic = bound
+  kind = bound.kind
+}
 
 const summary = {
   runId,
@@ -171,6 +202,8 @@ const summary = {
   bookFacts: { requests: collected.bookFactRequests, skippedUsedBooks: collected.skippedUsedBooks },
   skipped,
   usedTopics: used.length,
+  topicKey: topicKey ?? null,
+  topicKeyBound: Boolean(topicKey),
   selected: topic
     ? { kind: topic.kind, key: topic.key, source: topic.source, host: topic.host ?? null, publishedAt: topic.publishedAt ?? null, mentions: topic.mentions ?? null }
     : null,
@@ -194,27 +227,32 @@ if (collected.errors.filter((error) => ['news', 'books', 'discussions'].includes
     }
     : composePost(topic, { lastQuestionIndex })
   const decision = await evaluate({ text: composed.text, source: topic.source, dryRun: true, checkLinks })
+  const policyReasons = decision.reasons.filter((reason) => reason !== 'dry_run')
 
+  ensureRunDir()
   writeFileSync(join(runDir, 'candidate.json'), JSON.stringify({ topic, considered: candidates }, null, 2))
   writeFileSync(join(runDir, 'post.txt'), `${composed.text}\n`)
   writeFileSync(join(runDir, 'decision.json'), JSON.stringify(decision, null, 2))
-  writeFileSync(rotationFile, JSON.stringify({
-    lastKind: kind,
-    lastQuestionIndex: composed.questionIndex ?? lastQuestionIndex,
-    updatedAt: now.toISOString(),
-  }, null, 2))
 
   summary.decision = { allowed: decision.allowed, code: decision.code, reasons: decision.reasons }
   summary.post = { link: composed.link, length: composed.text.length, question: composed.question, questionIndex: composed.questionIndex, claims: composed.claims }
 
-  // Тема считается использованной, если единственная причина отказа — dry-run.
-  const policyReasons = decision.reasons.filter((reason) => reason !== 'dry_run')
+  // Состояние выбора (ротация типа и вопроса, список использованных тем) меняется
+  // только при решении гейта без блокирующих причин. При min_interval_not_reached
+  // и любых других отказах состояние остаётся прежним, чтобы повтор того же
+  // текста шёл с той же темой и тем же вопросом.
   if (policyReasons.length === 0) {
+    writeFileSync(rotationFile, JSON.stringify({
+      lastKind: kind,
+      lastQuestionIndex: composed.questionIndex ?? lastQuestionIndex,
+      updatedAt: now.toISOString(),
+    }, null, 2))
     writeFileSync(usedFile, JSON.stringify({ keys: [...new Set([...used, topic.key])].sort(), updatedAt: now.toISOString() }, null, 2))
     summary.topicMarkedUsed = true
   } else {
     summary.topicMarkedUsed = false
     summary.policyReasons = policyReasons
+    summary.stateUnchanged = true
   }
   exitCode = 0
 }
@@ -226,6 +264,6 @@ if (existsSync(usedFile) && existsSync(rotationFile)) {
 }
 summary.initialized = existsSync(markerFile)
 
-writeFileSync(join(runDir, 'run.json'), JSON.stringify(summary, null, 2))
+writeFileSync(join(ensureRunDir(), 'run.json'), JSON.stringify(summary, null, 2))
 process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
 process.exit(exitCode)
