@@ -8,9 +8,16 @@
 //     до publish_draft;
 //   * в headless-overlay инструмент publish_draft вообще не регистрируется.
 //
-// Проверки: лимит 3 публикации за скользящие 7 дней, дедупликация по
-// нормализованному тексту и источнику, длина текста, доступность HTTPS-ссылки,
-// учёт состояний published/sending/unknown и запрет повторной отправки.
+// Штатная последовательность Phase 2:
+//   draft_create → gate-cli --draft-id <id> --source <url> → publish_draft
+// Черновик с заблокированным (не dry-run) решением повторно не публикуется:
+// для повтора нужен новый черновик.
+//
+// Проверки: лимит 3 публикации за скользящие 7 дней, минимальный интервал и
+// запрет второй публикации в тот же день, дедупликация по нормализованному
+// тексту и источнику, длина текста, HTTPS-ссылка на канонический bukleb.ru,
+// целостность журнала, учёт состояний published/sending/unknown и запрет
+// повторной отправки.
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,8 +25,10 @@ import { append, draftsDir, journalPath } from './journal.mjs'
 
 export const MAX_PUBLICATIONS_PER_WINDOW = 3
 export const WINDOW_DAYS = 7
+export const MIN_INTERVAL_HOURS = 20
 export const MAX_TEXT_LENGTH = 4096
 export const MAX_CAPTION_LENGTH = 1024
+export const CANONICAL_HOST = 'bukleb.ru'
 // Состояния, которые считаются «уже отправлено или может быть отправлено».
 export const ACTIVE_STATUSES = new Set(['published', 'sending', 'unknown'])
 // Повторная отправка запрещена для этих состояний (в т.ч. своего же черновика).
@@ -59,13 +68,22 @@ export function extractLinks(text) {
   return [...String(text ?? '').matchAll(LINK_RE)].map((match) => match[0])
 }
 
+export function hostOf(link) {
+  try {
+    return new URL(link).host.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
 export function readDrafts(dir = draftsDir()) {
   if (!existsSync(dir)) return []
   const drafts = []
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.json')) continue
     try {
-      drafts.push(JSON.parse(readFileSync(join(dir, name), 'utf8')))
+      const draft = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+      if (draft && typeof draft === 'object' && draft.id) drafts.push(draft)
     } catch {
       // Битый файл черновика не должен ломать гейт: он просто не учитывается.
     }
@@ -73,62 +91,82 @@ export function readDrafts(dir = draftsDir()) {
   return drafts
 }
 
+// Журнал читается целиком и проверяется на целостность: неразбираемая строка
+// означает, что историю публикаций доказать нельзя, и гейт обязан отказать.
+export function readJournal(file = journalPath()) {
+  if (!existsSync(file)) return { records: [], present: false, complete: false }
+  const records = []
+  let complete = true
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const record = JSON.parse(line)
+      if (record && typeof record === 'object') records.push(record)
+      else complete = false
+    } catch {
+      complete = false
+    }
+  }
+  return { records, present: true, complete }
+}
+
+const asJournal = (journal) => (Array.isArray(journal) ? { records: journal, present: true, complete: true } : journal)
+
+// Удобный доступ к записям журнала (используется тестами и CLI).
 export function readJournalRecords(file = journalPath()) {
-  if (!existsSync(file)) return []
-  return readFileSync(file, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      try { return JSON.parse(line) } catch { return null }
-    })
-    .filter(Boolean)
+  return readJournal(file).records
 }
 
 const timestampOf = (draft) => draft.publishedAt ?? draft.sendingStartedAt ?? draft.createdAt ?? null
 
-// История публикаций: черновики в активных состояниях плюс связка
-// gate_decision → черновик, чтобы дедупликация по источнику переживала
-// перезапуск процесса (источник в самом черновике не хранится).
+// История публикаций: одна запись на draftId, собранная из черновика и журнала.
+// Один опубликованный черновик с записью gate_decision и записью publish_result
+// даёт ровно одну публикацию, а не три.
 export function buildHistory({ drafts = [], journal = [], excludeDraftId = null } = {}) {
-  const byId = new Map(drafts.map((draft) => [draft.id, draft]))
-  const entries = []
+  const { records } = asJournal(journal)
+  const draftsById = new Map(drafts.map((draft) => [draft.id, draft]))
+  const entries = new Map()
+
+  const ensure = (draftId) => {
+    if (!entries.has(draftId)) {
+      entries.set(draftId, { draftId, status: null, at: null, contentHash: '', sourceHash: '' })
+    }
+    return entries.get(draftId)
+  }
+
   for (const draft of drafts) {
     if (draft.id === excludeDraftId) continue
     if (!ACTIVE_STATUSES.has(draft.status)) continue
-    entries.push({
-      draftId: draft.id,
-      status: draft.status,
-      at: timestampOf(draft),
-      contentHash: contentHash(draft.text),
-      sourceHash: '',
-    })
+    const entry = ensure(draft.id)
+    entry.status = draft.status
+    entry.at = timestampOf(draft)
+    entry.contentHash = contentHash(draft.text)
   }
-  for (const record of journal) {
-    if (record?.op === 'gate_decision' && record.draftId) {
-      const draft = byId.get(record.draftId)
-      if (!draft || draft.id === excludeDraftId) continue
-      if (!ACTIVE_STATUSES.has(draft.status)) continue
-      entries.push({
-        draftId: draft.id,
-        status: draft.status,
-        at: record.at ?? timestampOf(draft),
-        contentHash: record.contentHash || contentHash(draft.text),
-        sourceHash: record.sourceHash || '',
-      })
+
+  for (const record of records) {
+    const draftId = record?.draftId
+    if (!draftId || draftId === excludeDraftId) continue
+    const draft = draftsById.get(draftId)
+
+    if (record.op === 'gate_decision') {
+      // Решение без черновика публикацией не является; решение по неактивному
+      // черновику (например, ещё draft) тоже.
+      if (!draft || !ACTIVE_STATUSES.has(draft.status)) continue
+      const entry = ensure(draftId)
+      if (!entry.sourceHash && record.sourceHash) entry.sourceHash = record.sourceHash
+      if (!entry.contentHash && record.contentHash) entry.contentHash = record.contentHash
+      continue
     }
-    if (record?.op === 'publish_result' && ACTIVE_STATUSES.has(record.outcome) && record.draftId !== excludeDraftId) {
-      const draft = byId.get(record.draftId)
-      if (draft && !ACTIVE_STATUSES.has(draft.status)) continue
-      entries.push({
-        draftId: record.draftId,
-        status: record.outcome,
-        at: record.at ?? null,
-        contentHash: draft ? contentHash(draft.text) : '',
-        sourceHash: '',
-      })
+
+    if (record.op === 'publish_result' && ACTIVE_STATUSES.has(record.outcome)) {
+      const entry = ensure(draftId)
+      if (!entry.status) entry.status = record.outcome
+      if (!entry.at) entry.at = record.at ?? (draft ? timestampOf(draft) : null)
+      if (!entry.contentHash && draft) entry.contentHash = contentHash(draft.text)
     }
   }
-  return entries
+
+  return [...entries.values()]
 }
 
 // Неразбираемая дата считается попадающей в окно: лимит важнее удобства.
@@ -138,12 +176,11 @@ export function withinWindow(at, now, windowDays = WINDOW_DAYS) {
   return now.getTime() - time <= windowDays * 24 * 60 * 60 * 1000
 }
 
+const utcDay = (time) => new Date(time).toISOString().slice(0, 10)
+
 export async function checkLink(url, fetchImpl, timeoutMs = 8000) {
   const doFetch = fetchImpl ?? globalThis.fetch
-  const attempt = async (method) => {
-    const response = await doFetch(url, { method, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) })
-    return response
-  }
+  const attempt = async (method) => doFetch(url, { method, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) })
   try {
     let response = await attempt('HEAD')
     if (response.status === 405 || response.status === 501) response = await attempt('GET')
@@ -167,13 +204,22 @@ export async function evaluate(options = {}) {
     linkTimeoutMs = 8000,
     maxPerWindow = MAX_PUBLICATIONS_PER_WINDOW,
     windowDays = WINDOW_DAYS,
+    minIntervalHours = MIN_INTERVAL_HOURS,
   } = options
 
   const drafts = options.drafts ?? readDrafts()
-  const journal = options.journal ?? readJournalRecords()
+  const journal = asJournal(options.journal ?? readJournal())
   const trimmed = String(text ?? '').trim()
   const reasons = []
-  const details = { textLength: trimmed.length, links: [], unreachableLinks: [], publishedInWindow: 0, historySize: 0 }
+  const details = {
+    textLength: trimmed.length,
+    links: [],
+    unreachableLinks: [],
+    publishedInWindow: 0,
+    historySize: 0,
+    journalPresent: journal.present,
+    journalComplete: journal.complete,
+  }
 
   if (!trimmed) reasons.push('text_required')
   else if (trimmed.length > MAX_TEXT_LENGTH) reasons.push('text_too_long')
@@ -183,11 +229,21 @@ export async function evaluate(options = {}) {
     reasons.push(status === 'published' ? 'already_published' : 'publish_state_forbidden')
   }
 
+  // Черновик, уже получивший живой отказ гейта, повторно не публикуется.
+  if (draftId) {
+    const blocked = journal.records.some((record) => record?.op === 'gate_decision'
+      && record.draftId === draftId
+      && record.decision === 'blocked'
+      && record.dryRun !== true)
+    if (blocked) reasons.push('draft_blocked_by_gate')
+  }
+
   const links = extractLinks(trimmed)
   details.links = links
   if (links.length === 0) reasons.push('link_required')
   else {
     if (links.some((link) => !link.toLowerCase().startsWith('https://'))) reasons.push('link_not_https')
+    if (!links.some((link) => hostOf(link) === CANONICAL_HOST)) reasons.push('link_not_canonical')
     if (checkLinks) {
       for (const link of links.filter((item) => item.toLowerCase().startsWith('https://'))) {
         const result = await checkLink(link, fetchImpl, linkTimeoutMs)
@@ -199,13 +255,30 @@ export async function evaluate(options = {}) {
     }
   }
 
+  // Целостность журнала: пустой журнал без черновиков — честно новый магазин,
+  // а вот нечитаемый или пропавший при наличии черновиков журнал — отказ.
+  const activeDrafts = drafts.filter((draft) => ACTIVE_STATUSES.has(draft.status))
+  if (journal.present && !journal.complete) reasons.push('journal_incomplete')
+  else if (!journal.present && activeDrafts.length > 0) reasons.push('journal_incomplete')
+
   const history = buildHistory({ drafts, journal, excludeDraftId: draftId })
   details.historySize = history.length
-  const publishedInWindow = history.filter((entry) => entry.status === 'published' && withinWindow(entry.at, now, windowDays))
+  const published = history.filter((entry) => entry.status === 'published')
+  const publishedInWindow = published.filter((entry) => withinWindow(entry.at, now, windowDays))
   details.publishedInWindow = publishedInWindow.length
   if (publishedInWindow.length >= maxPerWindow) reasons.push('weekly_limit_reached')
   if (history.some((entry) => entry.status === 'sending' || entry.status === 'unknown')) {
     reasons.push('pending_or_unknown_publication')
+  }
+
+  // Минимальный интервал и запрет второй публикации в тот же день (UTC).
+  const lastPublished = published
+    .map((entry) => ({ entry, time: Date.parse(entry.at ?? '') }))
+    .filter((item) => Number.isFinite(item.time))
+    .sort((a, b) => b.time - a.time)[0]
+  if (lastPublished) {
+    if (utcDay(lastPublished.time) === utcDay(now.getTime())) reasons.push('same_day_publication')
+    if (now.getTime() - lastPublished.time < minIntervalHours * 60 * 60 * 1000) reasons.push('min_interval_not_reached')
   }
 
   const textKey = trimmed ? contentHash(trimmed) : ''

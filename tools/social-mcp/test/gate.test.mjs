@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -41,6 +41,17 @@ const writeJournal = (records) => {
   writeFileSync(join(dir, 'journal.jsonl'), records.map((record) => JSON.stringify(record) + '\n').join(''))
 }
 
+// Публикация всегда оставляет след в журнале (publish_result), поэтому тесты
+// создают его вместе с черновиком: иначе магазин выглядит противоречивым.
+const publish = (draft) => {
+  writeDraft(draft)
+  const file = join(dir, 'journal.jsonl')
+  mkdirSync(dir, { recursive: true })
+  const line = JSON.stringify({ op: 'publish_result', draftId: draft.id, outcome: draft.status, at: draft.publishedAt ?? draft.createdAt }) + '\n'
+  writeFileSync(file, (existsSync(file) ? readFileSync(file, 'utf8') : '') + line)
+  return draft
+}
+
 const judge = (options = {}) => evaluate({ text: TEXT, source: 'https://example.org/news/1', dryRun: false, fetchImpl: okFetch, checkLinks: false, ...options })
 
 beforeEach(() => {
@@ -66,7 +77,7 @@ describe('11. Гейт публикации Telegram', () => {
   })
 
   it('лимит: третья публикация за 7 дней закрывает канал', async () => {
-    for (const day of [1, 3, 6]) writeDraft(makeDraft({ publishedAt: daysAgo(day), createdAt: daysAgo(day) }))
+    for (const day of [1, 3, 6]) publish(makeDraft({ publishedAt: daysAgo(day), createdAt: daysAgo(day) }))
     const decision = await judge()
     assert.equal(decision.allowed, false)
     assert.equal(decision.code, 'weekly_limit_reached')
@@ -74,16 +85,16 @@ describe('11. Гейт публикации Telegram', () => {
   })
 
   it('публикации старше 7 дней в лимит не входят', async () => {
-    writeDraft(makeDraft({ text: `Первый пост\n\n${LINK}`, publishedAt: daysAgo(1), createdAt: daysAgo(1) }))
-    writeDraft(makeDraft({ text: `Второй пост\n\n${LINK}`, publishedAt: daysAgo(2), createdAt: daysAgo(2) }))
-    writeDraft(makeDraft({ text: `Старый пост\n\n${LINK}`, publishedAt: daysAgo(10), createdAt: daysAgo(10) }))
+    publish(makeDraft({ text: `Первый пост\n\n${LINK}`, publishedAt: daysAgo(1), createdAt: daysAgo(1) }))
+    publish(makeDraft({ text: `Второй пост\n\n${LINK}`, publishedAt: daysAgo(2), createdAt: daysAgo(2) }))
+    publish(makeDraft({ text: `Старый пост\n\n${LINK}`, publishedAt: daysAgo(10), createdAt: daysAgo(10) }))
     const decision = await judge()
     assert.equal(decision.allowed, true, JSON.stringify(decision.reasons))
     assert.equal(decision.details.publishedInWindow, 2)
   })
 
   it('дедупликация по нормализованному тексту', async () => {
-    writeDraft(makeDraft({ text: `Оригинальный   РЕДАКЦИОННЫЙ пост!\n\n${LINK}` }))
+    publish(makeDraft({ text: `Оригинальный   РЕДАКЦИОННЫЙ пост!\n\n${LINK}` }))
     const decision = await judge()
     assert.equal(decision.allowed, false)
     assert.ok(decision.reasons.includes('duplicate_text'), JSON.stringify(decision.reasons))
@@ -99,13 +110,13 @@ describe('11. Гейт публикации Telegram', () => {
   })
 
   it('другой текст и другой источник не считаются дублем', async () => {
-    writeDraft(makeDraft({ text: `Другой пост\n\nhttps://bukleb.ru/discussions` }))
+    publish(makeDraft({ text: `Другой пост\n\nhttps://bukleb.ru/discussions` }))
     const decision = await judge({ text: TEXT, source: 'https://example.org/news/99' })
     assert.equal(decision.allowed, true, JSON.stringify(decision.reasons))
   })
 
   it('unknown или sending в истории блокирует новые публикации', async () => {
-    writeDraft(makeDraft({ status: 'unknown', createdAt: daysAgo(1) }))
+    publish(makeDraft({ status: 'unknown', createdAt: daysAgo(1) }))
     const decision = await judge()
     assert.equal(decision.allowed, false)
     assert.ok(decision.reasons.includes('pending_or_unknown_publication'))
@@ -141,7 +152,7 @@ describe('11. Гейт публикации Telegram', () => {
   })
 
   it('решение и причина отказа попадают в журнал без редакции хешей', async () => {
-    writeDraft(makeDraft({ publishedAt: daysAgo(1), createdAt: daysAgo(1) }))
+    publish(makeDraft({ publishedAt: daysAgo(1), createdAt: daysAgo(1) }))
     const decision = await judge()
     recordDecision(decision, { source: 'https://example.org/news/1', draftId: null })
 
@@ -185,7 +196,7 @@ describe('12. CLI гейта', () => {
   })
 
   it('--live при исчерпанном лимите: код выхода 1 и причина в выводе', () => {
-    for (const day of [1, 2, 3]) writeDraft(makeDraft({ publishedAt: daysAgo(day), createdAt: daysAgo(day) }))
+    for (const day of [1, 2, 3]) publish(makeDraft({ publishedAt: daysAgo(day), createdAt: daysAgo(day) }))
     const result = run(['--text', TEXT, '--source', 'https://example.org/news/2', '--no-link-check', '--live'])
     assert.equal(result.status, 1, result.stderr)
     assert.equal(JSON.parse(result.stdout).code, 'weekly_limit_reached')
@@ -196,5 +207,116 @@ describe('12. CLI гейта', () => {
     const last = readJournalRecords().at(-1)
     assert.equal(last.op, 'gate_decision')
     assert.equal(last.dryRun, true)
+  })
+})
+
+describe('13. История публикаций: слияние по draftId и защита от повторов', () => {
+  const publishedDraft = (text, at) => publish(makeDraft({ text, status: 'published', publishedAt: at, createdAt: at }))
+
+  it('один черновик с gate_decision и publish_result = ровно одна публикация', async () => {
+    const at = daysAgo(2)
+    const draft = publishedDraft(`Пост про книги\n\n${LINK}`, at)
+    writeJournal([
+      { op: 'draft_create', draftId: draft.id, platform: 'telegram', at },
+      { op: 'gate_decision', draftId: draft.id, decision: 'allowed', code: 'allowed', sourceHash: sourceHash('https://example.org/news/1'), contentHash: contentHash(draft.text), at },
+      { op: 'publish_result', draftId: draft.id, platform: 'telegram', outcome: 'published', externalId: 5, at },
+    ])
+
+    const decision = await judge({ text: `Совсем другой пост\n\n${LINK}`, source: 'https://example.org/news/2' })
+
+    assert.equal(decision.details.historySize, 1, JSON.stringify(decision.details))
+    assert.equal(decision.details.publishedInWindow, 1)
+    assert.equal(decision.allowed, true, JSON.stringify(decision.reasons))
+  })
+
+  it('три таких публикации закрывают недельный лимит ровно на третьей', async () => {
+    for (const [index, at] of [daysAgo(2), daysAgo(4), daysAgo(6)].entries()) {
+      const draft = publishedDraft(`Пост номер ${index}\n\n${LINK}`, at)
+      writeJournal([{ op: 'gate_decision', draftId: draft.id, decision: 'allowed', sourceHash: sourceHash(`https://example.org/news/${index}`), at }])
+      const journalFile = join(dir, 'journal.jsonl')
+      const previous = readFileSync(journalFile, 'utf8')
+      writeFileSync(journalFile, previous + JSON.stringify({ op: 'publish_result', draftId: draft.id, outcome: 'published', at }) + '\n')
+    }
+
+    const decision = await judge({ text: `Новый пост\n\n${LINK}`, source: 'https://example.org/news/99' })
+    assert.equal(decision.details.publishedInWindow, 3)
+    assert.equal(decision.code, 'weekly_limit_reached')
+  })
+
+  it('дедупликация источника после успешной публикации и при повторном запуске', async () => {
+    const at = daysAgo(3)
+    const source = 'https://lgz.ru/article/example/'
+    const draft = publishedDraft(`Новость дня\n\n${LINK}`, at)
+    writeJournal([
+      { op: 'gate_decision', draftId: draft.id, decision: 'allowed', sourceHash: sourceHash(source), at },
+      { op: 'publish_result', draftId: draft.id, outcome: 'published', at },
+    ])
+
+    const first = await judge({ text: `Другой текст\n\n${LINK}`, source })
+    assert.equal(first.allowed, false)
+    assert.ok(first.reasons.includes('duplicate_source'), JSON.stringify(first.reasons))
+
+    const second = await judge({ text: `Другой текст\n\n${LINK}`, source: `${source}?utm_source=telegram` })
+    assert.equal(second.allowed, false)
+    assert.ok(second.reasons.includes('duplicate_source'), JSON.stringify(second.reasons))
+  })
+
+  it('неполный журнал запрещает публикацию', async () => {
+    publishedDraft(`Пост\n\n${LINK}`, daysAgo(2))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'journal.jsonl'), `${JSON.stringify({ op: 'publish_result', draftId: 'x' })}\n{broken json\n`)
+
+    const decision = await judge()
+    assert.equal(decision.allowed, false)
+    assert.ok(decision.reasons.includes('journal_incomplete'), JSON.stringify(decision.reasons))
+  })
+
+  it('пропавший журнал при наличии активных черновиков запрещает публикацию', async () => {
+    publishedDraft(`Пост\n\n${LINK}`, daysAgo(2))
+    rmSync(join(dir, 'journal.jsonl'), { force: true })
+
+    const decision = await judge()
+    assert.equal(decision.allowed, false)
+    assert.ok(decision.reasons.includes('journal_incomplete'), JSON.stringify(decision.reasons))
+  })
+
+  it('ссылка должна вести на канонический bukleb.ru', async () => {
+    const foreign = await judge({ text: 'Пост\n\nhttps://example.org/article' })
+    assert.ok(foreign.reasons.includes('link_not_canonical'), JSON.stringify(foreign.reasons))
+
+    const canonical = await judge({ text: `Пост\n\n${LINK}` })
+    assert.ok(!canonical.reasons.includes('link_not_canonical'))
+    assert.equal(canonical.allowed, true, JSON.stringify(canonical.reasons))
+  })
+
+  it('вторая публикация в тот же день запрещена', async () => {
+    publishedDraft(`Утренний пост\n\n${LINK}`, '2026-12-12T01:00:00.000Z')
+    const decision = await judge({ now: new Date('2026-12-12T22:00:00.000Z'), text: `Вечерний пост\n\n${LINK}`, source: 'https://example.org/news/7' })
+    assert.equal(decision.allowed, false)
+    assert.ok(decision.reasons.includes('same_day_publication'), JSON.stringify(decision.reasons))
+    assert.ok(!decision.reasons.includes('min_interval_not_reached'))
+  })
+
+  it('минимальный интервал между публикациями соблюдается', async () => {
+    publishedDraft(`Ночной пост\n\n${LINK}`, '2026-12-11T22:00:00.000Z')
+    const decision = await judge({ now: new Date('2026-12-12T03:00:00.000Z'), text: `Утренний пост\n\n${LINK}`, source: 'https://example.org/news/8' })
+    assert.equal(decision.allowed, false)
+    assert.ok(decision.reasons.includes('min_interval_not_reached'), JSON.stringify(decision.reasons))
+    assert.ok(!decision.reasons.includes('same_day_publication'))
+  })
+
+  it('заблокированный черновик повторно не публикуется, а dry-run отказ не мешает', async () => {
+    const draft = makeDraft({ text: `Черновик\n\n${LINK}`, status: 'draft', createdAt: new Date().toISOString() })
+    writeDraft(draft)
+    writeJournal([{ op: 'gate_decision', draftId: draft.id, decision: 'blocked', code: 'weekly_limit_reached', dryRun: false, at: new Date().toISOString() }])
+
+    const blocked = await judge({ draftId: draft.id, text: draft.text })
+    assert.equal(blocked.allowed, false)
+    assert.ok(blocked.reasons.includes('draft_blocked_by_gate'), JSON.stringify(blocked.reasons))
+
+    writeJournal([{ op: 'gate_decision', draftId: draft.id, decision: 'blocked', code: 'dry_run', dryRun: true, at: new Date().toISOString() }])
+    const afterDryRun = await judge({ draftId: draft.id, text: draft.text })
+    assert.ok(!afterDryRun.reasons.includes('draft_blocked_by_gate'))
+    assert.equal(afterDryRun.allowed, true, JSON.stringify(afterDryRun.reasons))
   })
 })
