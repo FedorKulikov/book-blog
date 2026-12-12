@@ -17,8 +17,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { collectSite } from './lib/collect.mjs'
-import { KIND_ORDER, buildCandidates, composePost, selectTopic } from './lib/topics.mjs'
-import { evaluate } from './lib/gate.mjs'
+import { KIND_ORDER, SITE_BASE, buildCandidates, composePost, selectTopic } from './lib/topics.mjs'
+import { evaluate, sourceHash } from './lib/gate.mjs'
 
 const argv = process.argv.slice(2)
 const valueOf = (name) => {
@@ -44,9 +44,18 @@ const fixturesDir = valueOf('--fixtures')
 const checkLinks = !argv.includes('--no-link-check')
 const bookFactLimit = Number(valueOf('--book-fact-limit') ?? 10)
 
+// Маркер инициализации: после первого успешного прогона хранилище считается
+// созданным, и пропажа любого файла состояния означает потерю истории — это
+// остановка, а не сброс счётчиков и не повтор уже использованных тем.
+const usedFile = join(workRoot, 'used-topics.json')
+const rotationFile = join(workRoot, 'rotation.json')
+const markerFile = join(workRoot, 'initialized.json')
+if (existsSync(markerFile) && (!existsSync(usedFile) || !existsSync(rotationFile))) {
+  fail('хранилище инициализировано, но файл состояния пропал (used-topics.json или rotation.json): история потеряна, прогон остановлен', 4)
+}
+
 // Fail-closed: повреждённый список использованных тем нельзя трактовать как
 // пустой — иначе возможен повтор темы. Ничего не выбираем, не пишем, выходим.
-const usedFile = join(workRoot, 'used-topics.json')
 let used = []
 if (existsSync(usedFile)) {
   let parsed
@@ -61,20 +70,24 @@ if (existsSync(usedFile)) {
   used = parsed.keys
 }
 
-// Состояние ротации: повреждённый файл не опасен (риска повтора нет),
-// поэтому он просто игнорируется и помечается в отчёте.
-const rotationFile = join(workRoot, 'rotation.json')
+// Ротация тоже fail-closed: повреждённое состояние нельзя молча считать
+// отсутствующим, иначе чередование типов ломается незаметно.
 let lastKind = null
-let rotationCorrupted = false
 if (existsSync(rotationFile)) {
+  let parsed
   try {
-    const parsed = JSON.parse(readFileSync(rotationFile, 'utf8'))
-    if (KIND_ORDER.includes(parsed?.lastKind)) lastKind = parsed.lastKind
-    else rotationCorrupted = true
-  } catch {
-    rotationCorrupted = true
+    parsed = JSON.parse(readFileSync(rotationFile, 'utf8'))
+  } catch (error) {
+    fail(`rotation.json повреждён (${error?.message ?? 'не разбирается'}) — прогон остановлен, файл не изменён`, 3)
   }
+  if (!parsed || typeof parsed !== 'object' || !KIND_ORDER.includes(parsed.lastKind)) {
+    fail('rotation.json имеет неверный формат (ожидается {"lastKind": "news|book"}) — прогон остановлен, файл не изменён', 3)
+  }
+  lastKind = parsed.lastKind
 }
+
+const usedSet = new Set(used)
+const bookKey = (id) => sourceHash(`${SITE_BASE}/book/${id}`)
 
 const runId = new Date().toISOString().replace(/[:.]/g, '-')
 const runDir = join(workRoot, 'runs', runId)
@@ -92,6 +105,7 @@ const collected = await collectSite({
   fetchImpl: fixturesDir ? fixtureFetch(resolve(fixturesDir)) : globalThis.fetch,
   now,
   bookFactLimit,
+  isBookUsed: (id) => usedSet.has(bookKey(id)),
 })
 
 // Факты о книгах берём со страниц книг по ID из агрегатов обсуждений;
@@ -117,7 +131,8 @@ const summary = {
   sourceErrors: collected.errors,
   candidates: candidates.length,
   candidatesByKind: KIND_ORDER.reduce((acc, item) => ({ ...acc, [item]: candidates.filter((candidate) => candidate.kind === item).length }), {}),
-  rotation: { lastKind, corrupted: rotationCorrupted, order },
+  rotation: { lastKind, order },
+  bookFacts: { requests: collected.bookFactRequests, skippedUsedBooks: collected.skippedUsedBooks },
   skipped,
   usedTopics: used.length,
   selected: topic
@@ -153,6 +168,13 @@ if (collected.errors.filter((error) => ['news', 'books', 'discussions'].includes
   }
   exitCode = 0
 }
+
+// Маркер инициализации появляется, когда оба файла состояния уже созданы:
+// с этого момента их пропажа считается потерей истории.
+if (existsSync(usedFile) && existsSync(rotationFile)) {
+  writeFileSync(markerFile, JSON.stringify({ initializedAt: now.toISOString(), version: 1 }, null, 2))
+}
+summary.initialized = existsSync(markerFile)
 
 writeFileSync(join(runDir, 'run.json'), JSON.stringify(summary, null, 2))
 process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)

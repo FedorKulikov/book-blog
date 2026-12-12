@@ -50,6 +50,17 @@ export function extractAnchors(html) {
   return anchors
 }
 
+// Парсер только для обсуждений: захватывает исключительно значения href и не
+// материализует внутренний HTML ссылок, то есть текст постов, их заголовки и
+// имена авторов не читаются даже в память процесса.
+export function extractHrefs(html) {
+  const hrefs = []
+  const re = /<a\b[^>]*href="([^"]+)"/gi
+  let match
+  while ((match = re.exec(String(html ?? '')))) hrefs.push(match[1])
+  return hrefs
+}
+
 // Внешние новости: только ссылки на чужие домены с заголовком и датой.
 export function parseNews(html, { now = new Date(), base = SITE_BASE } = {}) {
   const ownHost = new URL(base).host.toLowerCase()
@@ -134,7 +145,7 @@ export function parseDiscussionSignals(html) {
   for (const card of cards) {
     const postIds = []
     const bookIds = []
-    for (const { href } of extractAnchors(card)) {
+    for (const href of extractHrefs(card)) {
       const post = new RegExp(`^/post/(${UUID})$`, 'i').exec(href)
       if (post) { postIds.push(post[1].toLowerCase()); continue }
       const tag = /^\/tag\/([^/?#]+)$/.exec(href)
@@ -195,6 +206,7 @@ export async function collectSite({
   timeoutMs = 15000,
   sources = SOURCES,
   bookFactLimit = 10,
+  isBookUsed = () => false,
 } = {}) {
   const result = {
     news: [],
@@ -230,10 +242,14 @@ export async function collectSite({
   const discussionsHtml = await load('discussions', sources.discussions)
   if (discussionsHtml) result.discussions = parseDiscussionSignals(discussionsHtml)
 
-  const discussed = await collectBookFacts(result.discussions.books.map((item) => item.id), {
-    fetchImpl, base, timeoutMs, limit: bookFactLimit,
-  })
+  // Факты запрашиваются только по неиспользованным книгам и не больше
+  // bookFactLimit запросов за прогон: следующая порция рейтинга берётся в
+  // следующем прогоне, а не первые десять книг списка каждый раз.
+  const bookIds = result.discussions.books.map((item) => item.id).filter((id) => !isBookUsed(id))
+  const discussed = await collectBookFacts(bookIds, { fetchImpl, base, timeoutMs, limit: bookFactLimit })
   result.discussedBooks = discussed.books
+  result.bookFactRequests = Math.min(bookIds.length, bookFactLimit)
+  result.skippedUsedBooks = result.discussions.books.length - bookIds.length
   result.errors.push(...discussed.errors)
   return result
 }

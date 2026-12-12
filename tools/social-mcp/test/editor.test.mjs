@@ -7,9 +7,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  collectBookFacts, collectSite, parseBookFacts, parseBooks, parseDiscussionSignals, parseNews, stripTags,
+  collectBookFacts, collectSite, extractHrefs, parseBookFacts, parseBooks, parseDiscussionSignals, parseNews, stripTags,
 } from '../lib/collect.mjs'
 import { buildCandidates, composePost, rankCandidates, selectTopic } from '../lib/topics.mjs'
+import { sourceHash } from '../lib/gate.mjs'
 
 const BOOK_A = '11111111-1111-4111-8111-111111111111'
 const BOOK_B = '22222222-2222-4222-8222-222222222222'
@@ -383,5 +384,131 @@ describe('18. Надёжность и разнообразие тем (Phase 2B)
     assert.equal(second.rotation.lastKind, 'news')
     const rotation = JSON.parse(readFileSync(join(work, 'rotation.json'), 'utf8'))
     assert.equal(rotation.lastKind, 'book')
+  })
+})
+
+describe('19. Финальная надёжность редактора (Phase 2C)', () => {
+  const POST = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const bookIds = (count) => Array.from({ length: count }, (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`)
+  const bookKey = (id) => sourceHash(`https://bukleb.ru/book/${id}`)
+  // Книга i упоминается в (N - i) отдельных обсуждениях, поэтому рейтинг по
+  // числу упоминаний строго задан: ids[0] — самый обсуждаемый.
+  const discussionsFor = (ids) => {
+    const cards = []
+    ids.forEach((id, index) => {
+      for (let n = 0; n < ids.length - index; n += 1) {
+        cards.push(`<article><a href="/post/${POST}">${USER_MARKER}</a><a href="/book/${id}">книга</a></article>`)
+      }
+    })
+    return `<section>${cards.join('')}</section>`
+  }
+
+  it('обсуждения читаются href-only парсером: внутренний HTML ссылок не захватывается', () => {
+    const html = `<article><a href="/post/${POST}">${USER_MARKER}</a><a href="/book/${BOOK_A}">${USER_MARKER}</a></article>`
+    assert.deepEqual(extractHrefs(html), [`/post/${POST}`, `/book/${BOOK_A}`])
+
+    const signals = parseDiscussionSignals(html)
+    assert.equal(signals.posts, 1)
+    assert.deepEqual(signals.books, [{ id: BOOK_A, count: 1 }])
+    assert.ok(!JSON.stringify(signals).includes(USER_MARKER))
+  })
+
+  it('за лимитом запросов берутся следующие неиспользованные книги рейтинга', async () => {
+    const ids = bookIds(12)
+    const fetched = []
+    const fetchImpl = async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/discussions') return { ok: true, status: 200, text: async () => discussionsFor(ids) }
+      if (path.startsWith('/book/')) {
+        const id = path.slice('/book/'.length)
+        fetched.push(id)
+        return { ok: true, status: 200, text: async () => bookPage(`Книга ${id.slice(-2)}`, null, 2000) }
+      }
+      return { ok: true, status: 200, text: async () => '<section></section>' }
+    }
+
+    const usedIds = ids.slice(0, 10)
+    const result = await collectSite({
+      fetchImpl,
+      now: NOW,
+      bookFactLimit: 10,
+      isBookUsed: (id) => usedIds.includes(id),
+    })
+
+    assert.deepEqual(fetched, ids.slice(10), 'запрашиваются только неиспользованные книги')
+    assert.deepEqual(result.discussedBooks.map((book) => book.id), ids.slice(10))
+    assert.equal(result.skippedUsedBooks, 10)
+    assert.equal(result.bookFactRequests, 2)
+
+    const candidates = buildCandidates({ news: [], books: result.discussedBooks, discussions: result.discussions, now: NOW })
+    assert.equal(candidates[0].book.id, ids[10])
+  })
+
+  it('повреждённый rotation.json — fail-closed', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    const rotationPath = join(work, 'rotation.json')
+    writeFileSync(rotationPath, '{broken json')
+    const before = readFileSync(rotationPath, 'utf8')
+
+    const result = runCli()
+
+    assert.equal(result.status, 3, result.stdout)
+    assert.match(result.stderr, /rotation\.json повреждён/)
+    assert.equal(readFileSync(rotationPath, 'utf8'), before)
+    assert.ok(!existsSync(join(work, 'runs')))
+  })
+
+  it('неверный формат rotation.json — тоже fail-closed', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    writeFileSync(join(work, 'rotation.json'), JSON.stringify({ lastKind: 'video' }))
+    const result = runCli()
+    assert.equal(result.status, 3, result.stdout)
+    assert.match(result.stderr, /rotation\.json имеет неверный формат/)
+  })
+
+  it('после инициализации пропажа used-topics.json останавливает прогон', () => {
+    writeFixtures()
+    assert.equal(runCli().status, 0)
+    assert.ok(existsSync(join(work, 'initialized.json')))
+
+    rmSync(join(work, 'used-topics.json'))
+    const lost = runCli()
+
+    assert.equal(lost.status, 4, lost.stdout)
+    assert.match(lost.stderr, /история потеряна/)
+  })
+
+  it('после инициализации пропажа rotation.json тоже останавливает прогон', () => {
+    writeFixtures()
+    assert.equal(runCli().status, 0)
+
+    rmSync(join(work, 'rotation.json'))
+    const lost = runCli()
+
+    assert.equal(lost.status, 4, lost.stdout)
+    assert.match(lost.stderr, /история потеряна/)
+  })
+
+  it('CLI выбирает одиннадцатую книгу, когда первые десять уже использованы', () => {
+    const ids = bookIds(12)
+    mkdirSync(join(fixtures, 'book'), { recursive: true })
+    writeFileSync(join(fixtures, 'news.html'), '<section></section>')
+    writeFileSync(join(fixtures, 'books.html'), BOOKS_ONE_CARD)
+    writeFileSync(join(fixtures, 'discussions.html'), discussionsFor(ids))
+    for (const [index, id] of ids.entries()) writeFileSync(join(fixtures, 'book', `${id}.html`), bookPage(`Книга ${index + 1}`, null, 2000))
+
+    mkdirSync(work, { recursive: true })
+    writeFileSync(join(work, 'used-topics.json'), JSON.stringify({ keys: ids.slice(0, 10).map(bookKey) }))
+    writeFileSync(join(work, 'rotation.json'), JSON.stringify({ lastKind: 'book' }))
+
+    const result = runCli()
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.selected.source, `https://bukleb.ru/book/${ids[10]}`)
+    assert.equal(summary.bookFacts.skippedUsedBooks, 10)
+    assert.equal(summary.bookFacts.requests, 2)
   })
 })
