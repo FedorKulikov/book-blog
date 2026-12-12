@@ -9,6 +9,7 @@
     "start": "node server.mjs",
     "owner": "node owner.mjs",
     "gate": "node gate-cli.mjs",
+    "editor": "node editor-cli.mjs",
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "engines": { "node": ">=22.19.0" },
