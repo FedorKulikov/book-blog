@@ -1,22 +1,29 @@
 // Отбор одной темы и сборка оригинального текста поста.
 //
-// Ограничения: не более одной темы за прогон, только свежие даты, только
-// проверяемый первоисточник, без повторов уже использованных тем. В тексте
-// поста нет чужих формулировок: используются библиографические факты каталога,
-// имя домена первоисточника и собственные шаблонные фразы проекта.
+// Ограничения: не более одной темы за прогон, только свежие даты у новостей,
+// только проверяемый первоисточник, без повторов уже использованных тем.
+// Типы тем чередуются предсказуемо: свежая новость не вытесняет книжные темы
+// навсегда, а книги ранжируются по числу упоминаний в обсуждениях.
+//
+// В тексте поста нет чужих формулировок: используются библиографические факты
+// каталога, имя домена первоисточника и собственные шаблонные фразы проекта.
+// Утверждения об активности книги делаются только по измеренному счётчику
+// упоминаний: агрегаты обсуждений не содержат дат, поэтому «самая обсуждаемая»
+// и «активно обсуждается» не пишутся никогда.
 import { sourceHash } from './gate.mjs'
 
 export const FRESH_DAYS = 3
 export const MAX_TOPICS_PER_RUN = 1
 export const SITE_BASE = 'https://bukleb.ru'
+export const KIND_ORDER = ['news', 'book']
 
 const NEWS_FRAMES = [
   'Книжная лента за сутки: в «Хлеба и букв» появился свежий материал из книжных изданий.',
   'Свежее в книжной ленте «Хлеба и букв» — один новый материал от профильного издания.',
 ]
 const BOOK_FRAMES = [
-  'Если выбираете, что почитать: в каталоге есть книга, вокруг которой уже идёт разговор.',
-  'В каталоге «Хлеба и букв» есть книга, которую читатели обсуждают чаще других.',
+  'Если выбираете, что почитать: в каталоге есть книга, которую стоит рассмотреть.',
+  'Одна из книг каталога «Хлеба и букв» — для тех, кто выбирает следующее чтение.',
 ]
 const QUESTIONS = [
   'Что для вас важнее при выборе книги — тема, автор или рекомендация читателя?',
@@ -27,7 +34,7 @@ const QUESTIONS = [
 const pick = (list, key) => list[Number.parseInt(String(key).slice(0, 8), 16) % list.length]
 
 export function buildCandidates({ news = [], books = [], discussions = null, now = new Date(), freshDays = FRESH_DAYS } = {}) {
-  const booksById = new Map(books.map((book) => [book.id, book]))
+  const mentionsById = new Map((discussions?.books ?? []).map((item) => [item.id, item.count]))
   const candidates = []
   const window = freshDays * 24 * 60 * 60 * 1000
 
@@ -44,60 +51,64 @@ export function buildCandidates({ news = [], books = [], discussions = null, now
       publisher: item.publisher || '',
       title: item.title,
       publishedAt: item.publishedAt,
-      priority: 0,
     })
   }
 
-  for (const signal of discussions?.books ?? []) {
-    const book = booksById.get(signal.id)
-    if (!book) continue
+  for (const book of books) {
+    if (!book?.id) continue
     candidates.push({
       kind: 'book',
       key: sourceHash(`${SITE_BASE}/book/${book.id}`),
       source: `${SITE_BASE}/book/${book.id}`,
       book,
-      mentions: signal.count,
-      priority: 1,
+      mentions: mentionsById.get(book.id) ?? 0,
     })
   }
 
-  candidates.sort((a, b) => a.priority - b.priority
-    || (b.mentions ?? 0) - (a.mentions ?? 0)
-    || String(b.publishedAt ?? '').localeCompare(String(a.publishedAt ?? ''))
-    || String(a.key).localeCompare(String(b.key)))
   return candidates
 }
 
-export function selectTopic({ candidates = [], used = [] } = {}) {
-  const usedSet = new Set(used)
-  const skipped = []
-  for (const candidate of candidates) {
-    if (usedSet.has(candidate.key)) {
-      skipped.push({ key: candidate.key, reason: 'already_used' })
-      continue
-    }
-    return { topic: candidate, skipped }
-  }
-  return { topic: null, skipped }
+export function rankCandidates(candidates = [], kind) {
+  return candidates.filter((candidate) => candidate.kind === kind).sort((a, b) => (kind === 'book'
+    ? (b.mentions ?? 0) - (a.mentions ?? 0) || String(a.key).localeCompare(String(b.key))
+    : String(b.publishedAt ?? '').localeCompare(String(a.publishedAt ?? '')) || String(a.key).localeCompare(String(b.key))))
 }
 
-// Текст поста: только собственные формулировки, факты каталога и ссылка на
+// Ротация типов: после новости приоритет у книги и наоборот. Первый прогон
+// (состояния нет) начинает с новостей, потому что они чувствительны ко времени.
+export function selectTopic({ candidates = [], used = [], lastKind = null } = {}) {
+  const usedSet = new Set(used)
+  const skipped = candidates
+    .filter((candidate) => usedSet.has(candidate.key))
+    .map((candidate) => ({ key: candidate.key, kind: candidate.kind, reason: 'already_used' }))
+  const order = lastKind === 'news' ? ['book', 'news'] : ['news', 'book']
+
+  for (const kind of order) {
+    const pool = rankCandidates(candidates, kind).filter((candidate) => !usedSet.has(candidate.key))
+    if (pool.length) return { topic: pool[0], kind, skipped, order }
+  }
+  return { topic: null, kind: null, skipped, order }
+}
+
+// Текст поста: собственные формулировки, факты каталога и ссылка на
 // канонический bukleb.ru. Заголовок внешнего материала в текст не попадает.
 export function composePost(topic, { canonical = SITE_BASE } = {}) {
   const question = pick(QUESTIONS, topic.key)
+
   if (topic.kind === 'book') {
     const { book } = topic
     const author = book.author ? ` — ${book.author}` : ''
-    const text = [
+    const year = book.year ? `, ${book.year}` : ''
+    const lines = [
       pick(BOOK_FRAMES, topic.key),
       '',
-      `«${book.title}»${author} — в каталоге «Хлеба и букв».`,
-      '',
-      `Каталог: ${topic.source}`,
-      '',
-      question,
-    ].join('\n')
-    return { text, link: topic.source, question }
+      `«${book.title}»${author}${year} — в каталоге «Хлеба и букв».`,
+    ]
+    // Только измеряемый факт: число обсуждений, в которых книга упомянута.
+    if (topic.mentions >= 2) lines.push('', `Книга упоминается в ${topic.mentions} обсуждениях каталога.`)
+    else if (topic.mentions === 1) lines.push('', 'В каталоге есть обсуждение этой книги.')
+    lines.push('', `Каталог: ${topic.source}`, '', question)
+    return { text: lines.join('\n'), link: topic.source, question, claims: { mentions: topic.mentions } }
   }
 
   const source = topic.host ? `Первоисточник — ${topic.host}: ссылка и дата видны в ленте.` : 'Первоисточник указан в ленте.'
@@ -111,5 +122,5 @@ export function composePost(topic, { canonical = SITE_BASE } = {}) {
     '',
     question,
   ].join('\n')
-  return { text, link: `${canonical}/news`, question }
+  return { text, link: `${canonical}/news`, question, claims: {} }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Сухой редактор Telegram @bukleb (Phase 2A).
+// Сухой редактор Telegram @bukleb (Phase 2A/2B).
 //
 // Сбор → отбор → оригинальный пост → gate в dry-run → артефакты.
 // Публикации нет: draft_create и publish_draft не вызываются, publish-флаги не
@@ -7,15 +7,17 @@
 //
 // Артефакты кладутся в рабочую папку вне репозитория:
 //   <work-dir>/runs/<UTC-время>/candidate.json | post.txt | decision.json | run.json
-//   <work-dir>/used-topics.json — ключи уже использованных тем.
+//   <work-dir>/used-topics.json — ключи уже использованных тем;
+//   <work-dir>/rotation.json    — тип темы прошлого прогона (ротация news/book).
 //
 // Коды выхода: 0 — тема найдена и решение гейта записано, 1 — свежей темы нет,
-// 2 — рабочая папка внутри репозитория или недоступны все источники.
+// 2 — рабочая папка внутри репозитория или недоступны все источники,
+// 3 — used-topics.json повреждён (fail-closed: ничего не выбираем и не пишем).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { collectSite } from './lib/collect.mjs'
-import { buildCandidates, composePost, selectTopic } from './lib/topics.mjs'
+import { KIND_ORDER, buildCandidates, composePost, selectTopic } from './lib/topics.mjs'
 import { evaluate } from './lib/gate.mjs'
 
 const argv = process.argv.slice(2)
@@ -24,11 +26,15 @@ const valueOf = (name) => {
   return index === -1 ? null : (argv[index + 1] ?? null)
 }
 
+function fail(message, code) {
+  process.stderr.write(`editor-cli: ${message}\n`)
+  process.exit(code)
+}
+
 const workRoot = resolve(valueOf('--work-dir') ?? process.env.SOCIAL_DRY_RUN_DIR ?? join(homedir(), '.dsh', 'smm-dry-run'))
 const cwd = resolve(process.cwd())
 if (workRoot === cwd || workRoot.startsWith(cwd + sep)) {
-  process.stderr.write('editor-cli: рабочая папка должна быть вне репозитория\n')
-  process.exit(2)
+  fail('рабочая папка должна быть вне репозитория', 2)
 }
 
 const freshDays = Number(valueOf('--fresh-days') ?? 3)
@@ -36,38 +42,65 @@ const fixturesDir = valueOf('--fixtures')
 // Офлайн-прогон на фикстурах: проверка доступности ссылок отключается, иначе
 // тесты зависели бы от сети.
 const checkLinks = !argv.includes('--no-link-check')
+const bookFactLimit = Number(valueOf('--book-fact-limit') ?? 10)
 
-// Офлайн-режим: те же три страницы, но из файлов news.html/books.html/discussions.html.
-const fixtureFetch = (dir) => async (url) => {
-  const file = join(dir, `${new URL(url).pathname.replace(/^\//, '')}.html`)
-  if (!existsSync(file)) return { ok: false, status: 404, text: async () => '' }
-  return { ok: true, status: 200, text: async () => readFileSync(file, 'utf8') }
+// Fail-closed: повреждённый список использованных тем нельзя трактовать как
+// пустой — иначе возможен повтор темы. Ничего не выбираем, не пишем, выходим.
+const usedFile = join(workRoot, 'used-topics.json')
+let used = []
+if (existsSync(usedFile)) {
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(usedFile, 'utf8'))
+  } catch (error) {
+    fail(`used-topics.json повреждён (${error?.message ?? 'не разбирается'}) — прогон остановлен, файл не изменён`, 3)
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.keys) || parsed.keys.some((key) => typeof key !== 'string')) {
+    fail('used-topics.json имеет неверный формат (ожидается {"keys": ["..."]}) — прогон остановлен, файл не изменён', 3)
+  }
+  used = parsed.keys
+}
+
+// Состояние ротации: повреждённый файл не опасен (риска повтора нет),
+// поэтому он просто игнорируется и помечается в отчёте.
+const rotationFile = join(workRoot, 'rotation.json')
+let lastKind = null
+let rotationCorrupted = false
+if (existsSync(rotationFile)) {
+  try {
+    const parsed = JSON.parse(readFileSync(rotationFile, 'utf8'))
+    if (KIND_ORDER.includes(parsed?.lastKind)) lastKind = parsed.lastKind
+    else rotationCorrupted = true
+  } catch {
+    rotationCorrupted = true
+  }
 }
 
 const runId = new Date().toISOString().replace(/[:.]/g, '-')
 const runDir = join(workRoot, 'runs', runId)
 mkdirSync(runDir, { recursive: true })
 
-const usedFile = join(workRoot, 'used-topics.json')
-let used = []
-let usedCorrupted = false
-if (existsSync(usedFile)) {
-  try {
-    const parsed = JSON.parse(readFileSync(usedFile, 'utf8'))
-    used = Array.isArray(parsed?.keys) ? parsed.keys : []
-  } catch {
-    // Повреждённый список тем не должен ронять прогон: работаем как с пустым.
-    usedCorrupted = true
-  }
+// Офлайн-режим: те же три страницы и страницы книг из файлов <path>.html.
+const fixtureFetch = (dir) => async (url) => {
+  const file = join(dir, `${new URL(url).pathname.replace(/^\//, '')}.html`)
+  if (!existsSync(file)) return { ok: false, status: 404, text: async () => '' }
+  return { ok: true, status: 200, text: async () => readFileSync(file, 'utf8') }
 }
 
 const now = new Date()
 const collected = await collectSite({
   fetchImpl: fixturesDir ? fixtureFetch(resolve(fixturesDir)) : globalThis.fetch,
   now,
+  bookFactLimit,
 })
-const candidates = buildCandidates({ ...collected, now, freshDays })
-const { topic, skipped } = selectTopic({ candidates, used })
+
+// Факты о книгах берём со страниц книг по ID из агрегатов обсуждений;
+// первая страница каталога остаётся резервным источником фактов.
+const factsById = new Map([...collected.books, ...collected.discussedBooks].map((book) => [book.id, book]))
+const books = collected.discussions.books.map((item) => factsById.get(item.id)).filter(Boolean)
+
+const candidates = buildCandidates({ news: collected.news, books, discussions: collected.discussions, now, freshDays })
+const { topic, kind, skipped, order } = selectTopic({ candidates, used, lastKind })
 
 const summary = {
   runId,
@@ -77,22 +110,25 @@ const summary = {
   linkCheck: checkLinks,
   sources: {
     news: collected.news.length,
-    books: collected.books.length,
+    catalogPageBooks: collected.books.length,
+    discussedBooks: collected.discussedBooks.length,
     discussions: collected.discussions,
   },
   sourceErrors: collected.errors,
   candidates: candidates.length,
+  candidatesByKind: KIND_ORDER.reduce((acc, item) => ({ ...acc, [item]: candidates.filter((candidate) => candidate.kind === item).length }), {}),
+  rotation: { lastKind, corrupted: rotationCorrupted, order },
   skipped,
-  usedTopicsCorrupted: usedCorrupted,
+  usedTopics: used.length,
   selected: topic
-    ? { kind: topic.kind, key: topic.key, source: topic.source, host: topic.host ?? null, publishedAt: topic.publishedAt ?? null }
+    ? { kind: topic.kind, key: topic.key, source: topic.source, host: topic.host ?? null, publishedAt: topic.publishedAt ?? null, mentions: topic.mentions ?? null }
     : null,
   decision: null,
   post: null,
 }
 
 let exitCode = 1
-if (collected.errors.length >= 3) {
+if (collected.errors.filter((error) => ['news', 'books', 'discussions'].includes(error.source)).length >= 3) {
   exitCode = 2
 } else if (topic) {
   const composed = composePost(topic)
@@ -101,9 +137,10 @@ if (collected.errors.length >= 3) {
   writeFileSync(join(runDir, 'candidate.json'), JSON.stringify({ topic, considered: candidates }, null, 2))
   writeFileSync(join(runDir, 'post.txt'), `${composed.text}\n`)
   writeFileSync(join(runDir, 'decision.json'), JSON.stringify(decision, null, 2))
+  writeFileSync(rotationFile, JSON.stringify({ lastKind: kind, updatedAt: now.toISOString() }, null, 2))
 
   summary.decision = { allowed: decision.allowed, code: decision.code, reasons: decision.reasons }
-  summary.post = { link: composed.link, length: composed.text.length, question: composed.question }
+  summary.post = { link: composed.link, length: composed.text.length, question: composed.question, claims: composed.claims }
 
   // Тема считается использованной, если единственная причина отказа — dry-run.
   const policyReasons = decision.reasons.filter((reason) => reason !== 'dry_run')

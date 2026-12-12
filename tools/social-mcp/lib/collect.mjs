@@ -1,10 +1,17 @@
 // Сбор публичных сигналов сайта для сухого редактора Telegram.
 //
-// Пользовательские материалы не переносятся: из /discussions берутся только
-// агрегаты (число постов, теги, упомянутые книги) — тексты постов и имена
-// авторов не читаются и не сохраняются вовсе. Заголовки внешних новостей
-// сохраняются только как служебные метки кандидата и никогда не попадают в
-// текст поста (см. lib/topics.mjs).
+// Что и почему так:
+//   * /books догружает каталог через Supabase-RPC уже в браузере, поэтому в HTML
+//     видна только первая страница (20 книг). Ограничение снято иначе: берём ID
+//     обсуждаемых книг из агрегатов /discussions и запрашиваем по каждой книге
+//     только её страницу — заголовок, автора и год.
+//   * /discussions рендерит все одобренные обсуждения (в app/discussions/page.tsx
+//     нет limit), поэтому агрегаты покрывают всю историю обсуждений; машинных
+//     дат в разметке нет (`<time>`/`datetime` отсутствуют), поэтому временное
+//     окно не измеряется и заявлять свежесть или «самую обсуждаемую» книгу нельзя.
+//   * Пользовательские материалы не переносятся: из обсуждений читаются только
+//     href-атрибуты (id постов, теги, id книг) и счётчики. Тексты постов,
+//     заголовки и имена авторов не читаются и не сохраняются.
 export const SITE_BASE = 'https://bukleb.ru'
 export const SOURCES = { news: '/news', books: '/books', discussions: '/discussions' }
 
@@ -77,8 +84,7 @@ export function parseNews(html, { now = new Date(), base = SITE_BASE } = {}) {
   return items
 }
 
-// Книги каталога: заголовок берётся из aria-label обложки, автор — из текста
-// карточки после заголовка (до счётчиков).
+// Книги первой страницы каталога — резервный источник фактов.
 export function parseBooks(html, { base = SITE_BASE } = {}) {
   const books = []
   const seen = new Set()
@@ -97,37 +103,106 @@ export function parseBooks(html, { base = SITE_BASE } = {}) {
     // Первая буква в карточке — заглавная буква обложки, а не часть имени.
     const author = raw.replace(/^[А-ЯЁA-Z]\s+/, '').trim()
     seen.add(id)
-    books.push({ kind: 'book', id, title, author: author || null, source: `${base}/book/${id}` })
+    books.push({ kind: 'book', id, title, author: author || null, year: null, source: `${base}/book/${id}` })
   }
   return books
 }
 
-// Обсуждения: только агрегаты. Тексты постов, заголовки и имена авторов не
-// читаются — берутся лишь ссылки и счётчики.
+// Библиографические факты со страницы книги: заголовок, автор, год.
+// Аннотации, отзывы и любые пользовательские тексты не читаются.
+export function parseBookFacts(html) {
+  const title = stripTags((/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(String(html ?? '')) ?? [])[1] ?? '')
+  if (!title) return null
+  const text = stripTags(html)
+  const at = text.indexOf(title)
+  const tail = at === -1 ? '' : text.slice(at + title.length)
+  const year = (/(?:^|\s)(1[0-9]{3}|20[0-9]{2})(?=\s|$)/.exec(tail) ?? [])[1] ?? null
+  const beforeYear = year ? tail.slice(0, tail.indexOf(year)) : tail.slice(0, 80)
+  const author = beforeYear.replace(/[^\p{L}\s.-]/gu, ' ').replace(/\s+/g, ' ').trim()
+  return { title, author: author && author.length <= 60 ? author : null, year: year ? Number(year) : null }
+}
+
+// Обсуждения: агрегаты по карточкам. Из каждой карточки берутся только
+// href-атрибуты, поэтому текст поста, его заголовок и имя автора не читаются.
 export function parseDiscussionSignals(html) {
+  const source = String(html ?? '')
+  const cards = source.includes('<article') ? source.split(/<article\b/i).slice(1) : [source]
   const posts = new Set()
   const tags = new Set()
-  const books = new Map()
-  for (const { href } of extractAnchors(html)) {
-    const post = new RegExp(`^/post/(${UUID})$`, 'i').exec(href)
-    if (post) { posts.add(post[1].toLowerCase()); continue }
-    const tag = /^\/tag\/([^/?#]+)$/.exec(href)
-    if (tag) { tags.add(decodeURIComponent(tag[1])); continue }
-    const book = new RegExp(`^/book/(${UUID})$`, 'i').exec(href)
-    if (book) {
-      const id = book[1].toLowerCase()
-      books.set(id, (books.get(id) ?? 0) + 1)
+  const mentions = new Map()
+
+  for (const card of cards) {
+    const postIds = []
+    const bookIds = []
+    for (const { href } of extractAnchors(card)) {
+      const post = new RegExp(`^/post/(${UUID})$`, 'i').exec(href)
+      if (post) { postIds.push(post[1].toLowerCase()); continue }
+      const tag = /^\/tag\/([^/?#]+)$/.exec(href)
+      if (tag) { tags.add(decodeURIComponent(tag[1])); continue }
+      const book = new RegExp(`^/book/(${UUID})$`, 'i').exec(href)
+      if (book) bookIds.push(book[1].toLowerCase())
     }
+    for (const id of postIds) posts.add(id)
+    // Книга считается упомянутой в обсуждении один раз, даже если ссылок несколько.
+    for (const id of new Set(bookIds)) mentions.set(id, (mentions.get(id) ?? 0) + 1)
   }
+
   return {
     posts: posts.size,
     tags: [...tags].sort(),
-    books: [...books.entries()].map(([id, count]) => ({ id, count })).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)),
+    books: [...mentions.entries()].map(([id, count]) => ({ id, count })).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)),
+    // Реальный охват агрегатов: все одобренные обсуждения, без машинных дат.
+    coverage: { scope: 'all_approved_discussions', dated: false, windowDays: null },
   }
 }
 
-export async function collectSite({ fetchImpl = globalThis.fetch, base = SITE_BASE, now = new Date(), timeoutMs = 15000, sources = SOURCES } = {}) {
-  const result = { news: [], books: [], discussions: { posts: 0, tags: [], books: [] }, errors: [] }
+// Факты по конкретным книгам: по одной странице на книгу, только библиография.
+export async function collectBookFacts(ids, { fetchImpl = globalThis.fetch, base = SITE_BASE, timeoutMs = 15000, limit = 10 } = {}) {
+  const books = []
+  const errors = []
+  for (const id of [...new Set(ids)].slice(0, limit)) {
+    if (!new RegExp(`^${UUID}$`, 'i').test(id)) {
+      errors.push({ source: `book:${id}`, reason: 'invalid_book_id' })
+      continue
+    }
+    try {
+      const response = await fetchImpl(`${base}/book/${id}`, {
+        headers: { accept: 'text/html' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (!response?.ok) {
+        errors.push({ source: `book:${id}`, reason: `http_${response?.status ?? 'unknown'}` })
+        continue
+      }
+      const facts = parseBookFacts(await response.text())
+      if (!facts) {
+        errors.push({ source: `book:${id}`, reason: 'book_facts_missing' })
+        continue
+      }
+      books.push({ kind: 'book', id, title: facts.title, author: facts.author, year: facts.year, source: `${base}/book/${id}` })
+    } catch (error) {
+      errors.push({ source: `book:${id}`, reason: error?.cause?.code ?? error?.code ?? error?.name ?? 'fetch_failed' })
+    }
+  }
+  return { books, errors }
+}
+
+export async function collectSite({
+  fetchImpl = globalThis.fetch,
+  base = SITE_BASE,
+  now = new Date(),
+  timeoutMs = 15000,
+  sources = SOURCES,
+  bookFactLimit = 10,
+} = {}) {
+  const result = {
+    news: [],
+    books: [],
+    discussedBooks: [],
+    discussions: { posts: 0, tags: [], books: [], coverage: { scope: 'all_approved_discussions', dated: false, windowDays: null } },
+    errors: [],
+  }
   const load = async (key, path) => {
     try {
       const response = await fetchImpl(`${base}${path}`, {
@@ -148,9 +223,17 @@ export async function collectSite({ fetchImpl = globalThis.fetch, base = SITE_BA
 
   const newsHtml = await load('news', sources.news)
   if (newsHtml) result.news = parseNews(newsHtml, { now, base })
+
   const booksHtml = await load('books', sources.books)
   if (booksHtml) result.books = parseBooks(booksHtml, { base })
+
   const discussionsHtml = await load('discussions', sources.discussions)
   if (discussionsHtml) result.discussions = parseDiscussionSignals(discussionsHtml)
+
+  const discussed = await collectBookFacts(result.discussions.books.map((item) => item.id), {
+    fetchImpl, base, timeoutMs, limit: bookFactLimit,
+  })
+  result.discussedBooks = discussed.books
+  result.errors.push(...discussed.errors)
   return result
 }

@@ -7,9 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  collectSite, parseBooks, parseDiscussionSignals, parseNews, stripTags,
+  collectBookFacts, collectSite, parseBookFacts, parseBooks, parseDiscussionSignals, parseNews, stripTags,
 } from '../lib/collect.mjs'
-import { buildCandidates, composePost, selectTopic } from '../lib/topics.mjs'
+import { buildCandidates, composePost, rankCandidates, selectTopic } from '../lib/topics.mjs'
 
 const BOOK_A = '11111111-1111-4111-8111-111111111111'
 const BOOK_B = '22222222-2222-4222-8222-222222222222'
@@ -40,14 +40,20 @@ const BOOKS_HTML = `<div class="grid">
   <div class="text-sm text-brown">Иван Тестов</div>
   <div class="text-[11px] text-brown/45"><span title="Обсуждений">5</span></div></a></div>`
 
+// Карточки обсуждений на сайте — отдельные <article>, поэтому упоминание книги
+// считается по числу обсуждений, а не по числу ссылок в разметке.
 const DISCUSSIONS_HTML = `<section>
-<a href="/post/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa">${USER_MARKER}: моё мнение о герое</a>
-<a href="/post/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb">Ещё одно обсуждение читателя</a>
+<article><a href="/post/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa">${USER_MARKER}: моё мнение о герое</a>
+<a href="/book/${BOOK_A}">Тихая книга</a></article>
+<article><a href="/post/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb">Ещё одно обсуждение читателя</a>
 <a href="/tag/классика">классика</a>
 <a href="/book/${BOOK_A}">Тихая книга</a>
-<a href="/book/${BOOK_B}">Зимний роман</a>
-<a href="/book/${BOOK_A}">Тихая книга</a>
+<a href="/book/${BOOK_B}">Зимний роман</a></article>
 </section>`
+
+const BOOKS_ONE_CARD = `<div class="grid"><a class="group" href="/book/${BOOK_A}">`
+  + `<div role="img" aria-label="Обложка книги: Тихая книга"><span>Т</span></div>`
+  + '<div class="text-sm font-medium text-emerald-dark">Тихая книга</div></a></div>'
 
 const okHtml = (html) => async () => ({ ok: true, status: 200, text: async () => html })
 const PAGES = { '/news': NEWS_HTML, '/books': BOOKS_HTML, '/discussions': DISCUSSIONS_HTML }
@@ -62,11 +68,17 @@ let fixtures = ''
 let work = ''
 let store = ''
 
+const bookPage = (title, author, year) => `<html><body><nav>Все книги</nav><h1 class="font-playfair">${title}</h1>`
+  + `<div class="text-brown">${author ?? ''}</div><div>📅 ${year}</div><div>Данные Open Library</div></body></html>`
+
 const writeFixtures = () => {
   mkdirSync(fixtures, { recursive: true })
+  mkdirSync(join(fixtures, 'book'), { recursive: true })
   writeFileSync(join(fixtures, 'news.html'), NEWS_HTML.replace('12 дек.', dayToken(new Date())).replace('1 дек.', dayToken(daysBefore(10))))
   writeFileSync(join(fixtures, 'books.html'), BOOKS_HTML)
   writeFileSync(join(fixtures, 'discussions.html'), DISCUSSIONS_HTML)
+  writeFileSync(join(fixtures, 'book', `${BOOK_A}.html`), bookPage('Тихая книга', null, 1994))
+  writeFileSync(join(fixtures, 'book', `${BOOK_B}.html`), bookPage('Зимний роман', 'Иван Тестов', 1977))
 }
 
 const cli = join(process.cwd(), 'editor-cli.mjs')
@@ -121,7 +133,7 @@ describe('15. Сбор сигналов сайта', () => {
       fetchImpl: failingFetch({ '/news': () => ({ ok: false, status: 500, text: async () => '' }) }),
       now: NOW,
     })
-    assert.deepEqual(result.errors, [{ source: 'news', reason: 'http_500' }])
+    assert.deepEqual(result.errors[0], { source: 'news', reason: 'http_500' })
     assert.equal(result.news.length, 0)
     assert.equal(result.books.length, 2)
   })
@@ -143,7 +155,10 @@ describe('15. Сбор сигналов сайта', () => {
     const garbage = '<<<>>> not html at all \u0000 {"json": '
     assert.deepEqual(parseNews(garbage, { now: NOW }), [])
     assert.deepEqual(parseBooks(garbage), [])
-    assert.deepEqual(parseDiscussionSignals(garbage), { posts: 0, tags: [], books: [] })
+    const signals = parseDiscussionSignals(garbage)
+    assert.equal(signals.posts, 0)
+    assert.deepEqual(signals.tags, [])
+    assert.deepEqual(signals.books, [])
     assert.equal(stripTags(garbage).length > 0, true)
   })
 })
@@ -158,8 +173,9 @@ describe('16. Отбор темы и оригинальный текст', () =>
   it('свежая новость выбирается, старая отбрасывается', () => {
     const candidates = buildCandidates({ ...collected(), now: NOW, freshDays: 3 })
     assert.equal(candidates.length, 3)
-    assert.equal(candidates[0].kind, 'news')
-    assert.equal(candidates[0].source, 'https://lgz.ru/article/fresh-one')
+    const news = rankCandidates(candidates, 'news')
+    assert.equal(news.length, 1)
+    assert.equal(news[0].source, 'https://lgz.ru/article/fresh-one')
     assert.ok(!candidates.some((candidate) => candidate.source.includes('stale-one')))
   })
 
@@ -176,7 +192,7 @@ describe('16. Отбор темы и оригинальный текст', () =>
     const second = selectTopic({ candidates, used: [first.topic.key] })
     assert.equal(second.topic.kind, 'book')
     assert.equal(second.topic.book.id, BOOK_A)
-    assert.deepEqual(second.skipped, [{ key: first.topic.key, reason: 'already_used' }])
+    assert.deepEqual(second.skipped, [{ key: first.topic.key, kind: 'news', reason: 'already_used' }])
   })
 
   it('текст поста: каноническая ссылка, без заголовка первоисточника и без пользовательских текстов', () => {
@@ -207,7 +223,8 @@ describe('17. CLI сухого редактора', () => {
     assert.equal(summary.decision.code, 'dry_run')
     assert.equal(summary.decision.allowed, false)
     assert.equal(summary.topicMarkedUsed, true)
-    assert.equal(summary.sources.books, 2)
+    assert.equal(summary.sources.catalogPageBooks, 2)
+    assert.equal(summary.sources.discussedBooks, 2)
 
     const runDir = summary.workDir
     for (const name of ['candidate.json', 'post.txt', 'decision.json', 'run.json']) {
@@ -243,17 +260,6 @@ describe('17. CLI сухого редактора', () => {
     assert.match(result.stderr, /вне репозитория/)
   })
 
-  it('повреждённый used-topics.json не роняет прогон', () => {
-    writeFixtures()
-    mkdirSync(work, { recursive: true })
-    writeFileSync(join(work, 'used-topics.json'), '{broken json')
-    const result = runCli()
-    assert.equal(result.status, 0, result.stderr)
-    const summary = JSON.parse(result.stdout)
-    assert.equal(summary.usedTopicsCorrupted, true)
-    assert.equal(summary.selected.kind, 'news')
-  })
-
   it('недоступность всех источников даёт код 2 и отчёт об ошибках', () => {
     mkdirSync(fixtures, { recursive: true })
     const result = runCli()
@@ -262,5 +268,120 @@ describe('17. CLI сухого редактора', () => {
     assert.equal(summary.sourceErrors.length, 3)
     assert.equal(summary.selected, null)
     assert.ok(!existsSync(join(summary.workDir, 'post.txt')))
+  })
+})
+
+describe('18. Надёжность и разнообразие тем (Phase 2B)', () => {
+  const collected = () => ({
+    news: parseNews(NEWS_HTML, { now: NOW }),
+    books: parseBooks(BOOKS_HTML),
+    discussions: parseDiscussionSignals(DISCUSSIONS_HTML),
+  })
+
+  it('книга за пределами первых 20 карточек: факты берутся со страницы книги', async () => {
+    const fetchImpl = async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/news') return { ok: true, status: 200, text: async () => '<section></section>' }
+      if (path === '/books') return { ok: true, status: 200, text: async () => BOOKS_ONE_CARD }
+      if (path === '/discussions') return { ok: true, status: 200, text: async () => DISCUSSIONS_HTML }
+      if (path === `/book/${BOOK_A}`) return { ok: true, status: 200, text: async () => bookPage('Тихая книга', null, 1994) }
+      if (path === `/book/${BOOK_B}`) return { ok: true, status: 200, text: async () => bookPage('Зимний роман', 'Иван Тестов', 1977) }
+      return { ok: false, status: 404, text: async () => '' }
+    }
+
+    const result = await collectSite({ fetchImpl, now: NOW })
+
+    assert.deepEqual(result.books.map((book) => book.id), [BOOK_A])
+    assert.deepEqual(result.discussedBooks.map((book) => book.id), [BOOK_A, BOOK_B])
+    const outside = result.discussedBooks.find((book) => book.id === BOOK_B)
+    assert.equal(outside.title, 'Зимний роман')
+    assert.equal(outside.author, 'Иван Тестов')
+    assert.equal(outside.year, 1977)
+
+    const candidates = buildCandidates({ news: result.news, books: result.discussedBooks, discussions: result.discussions, now: NOW })
+    assert.ok(candidates.some((candidate) => candidate.kind === 'book' && candidate.book.id === BOOK_B))
+  })
+
+  it('ротация типов: новость и книга чередуются, свежая новость не вытесняет книги', () => {
+    const candidates = buildCandidates({ ...collected(), now: NOW, freshDays: 3 })
+    assert.equal(selectTopic({ candidates }).kind, 'news')
+    assert.equal(selectTopic({ candidates, lastKind: 'news' }).kind, 'book')
+    assert.equal(selectTopic({ candidates, lastKind: 'book' }).kind, 'news')
+    const bookOnly = candidates.filter((candidate) => candidate.kind === 'book')
+    assert.equal(selectTopic({ candidates: bookOnly, lastKind: 'news' }).kind, 'book')
+  })
+
+  it('книги ранжируются по числу упоминаний', () => {
+    const candidates = buildCandidates({ ...collected(), now: NOW, freshDays: 3 })
+    const books = rankCandidates(candidates, 'book')
+    assert.equal(books[0].book.id, BOOK_A)
+    assert.equal(books[0].mentions, 2)
+    assert.equal(books[1].mentions, 1)
+  })
+
+  it('об активности книги говорится только по измеренному счётчику', () => {
+    const base = {
+      kind: 'book',
+      key: 'a'.repeat(64),
+      source: `https://bukleb.ru/book/${BOOK_A}`,
+      book: { id: BOOK_A, title: 'Тихая книга', author: null, year: 1994 },
+    }
+    const one = composePost({ ...base, mentions: 1 }).text
+    const many = composePost({ ...base, mentions: 3 }).text
+    const none = composePost({ ...base, mentions: 0 }).text
+    assert.ok(one.includes('В каталоге есть обсуждение этой книги.'))
+    assert.ok(many.includes('упоминается в 3 обсуждениях'))
+    assert.ok(!none.includes('обсуждени'))
+    for (const text of [one, many, none]) assert.ok(!/самая обсуждаемая|активно обсужда/i.test(text))
+  })
+
+  it('некорректные URL игнорируются и не роняют парсеры', async () => {
+    const broken = '<article><a href="javascript:void(0)">x</a><a href="/book/not-a-uuid">y</a>'
+      + '<a href="https://">z</a><a href="/post/123">w</a><a href="/tag/">t</a></article>'
+    const signals = parseDiscussionSignals(broken)
+    assert.deepEqual(signals.books, [])
+    assert.equal(signals.posts, 0)
+    assert.equal(signals.coverage.scope, 'all_approved_discussions')
+
+    const { books, errors } = await collectBookFacts(['not-a-uuid'], {
+      fetchImpl: async () => { throw new Error('fetch must not happen') },
+    })
+    assert.deepEqual(books, [])
+    assert.deepEqual(errors, [{ source: 'book:not-a-uuid', reason: 'invalid_book_id' }])
+  })
+
+  it('повреждённый used-topics.json — fail-closed: тема не выбирается, файл не перезаписывается', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    const usedPath = join(work, 'used-topics.json')
+    writeFileSync(usedPath, '{broken json')
+    const before = readFileSync(usedPath, 'utf8')
+
+    const result = runCli()
+
+    assert.equal(result.status, 3, result.stdout)
+    assert.match(result.stderr, /used-topics\.json повреждён/)
+    assert.equal(readFileSync(usedPath, 'utf8'), before)
+    assert.ok(!existsSync(join(work, 'runs')), 'каталог прогона не создаётся')
+  })
+
+  it('неверный формат used-topics.json тоже fail-closed', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    writeFileSync(join(work, 'used-topics.json'), JSON.stringify({ keys: 'not-an-array' }))
+    const result = runCli()
+    assert.equal(result.status, 3, result.stdout)
+    assert.match(result.stderr, /неверный формат/)
+  })
+
+  it('CLI чередует типы тем между прогонами', () => {
+    writeFixtures()
+    const first = JSON.parse(runCli().stdout)
+    const second = JSON.parse(runCli().stdout)
+    assert.equal(first.selected.kind, 'news')
+    assert.equal(second.selected.kind, 'book')
+    assert.equal(second.rotation.lastKind, 'news')
+    const rotation = JSON.parse(readFileSync(join(work, 'rotation.json'), 'utf8'))
+    assert.equal(rotation.lastKind, 'book')
   })
 })
