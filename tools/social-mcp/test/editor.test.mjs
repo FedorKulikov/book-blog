@@ -7,7 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  collectBookFacts, collectSite, extractHrefs, parseBookFacts, parseBooks, parseDiscussionSignals, parseNews, stripTags,
+  collectBookFacts, collectSite, extractHrefs, parseBookFacts, parseBooks, parseDiscussionSignals, parseNews,
+  parseSourceFacts, stripTags,
 } from '../lib/collect.mjs'
 import { buildCandidates, composePost, rankCandidates, selectTopic } from '../lib/topics.mjs'
 import { sourceHash } from '../lib/gate.mjs'
@@ -75,11 +76,18 @@ const bookPage = (title, author, year) => `<html><body><nav>Все книги</n
 const writeFixtures = () => {
   mkdirSync(fixtures, { recursive: true })
   mkdirSync(join(fixtures, 'book'), { recursive: true })
+  mkdirSync(join(fixtures, 'article'), { recursive: true })
   writeFileSync(join(fixtures, 'news.html'), NEWS_HTML.replace('12 дек.', dayToken(new Date())).replace('1 дек.', dayToken(daysBefore(10))))
   writeFileSync(join(fixtures, 'books.html'), BOOKS_HTML)
   writeFileSync(join(fixtures, 'discussions.html'), DISCUSSIONS_HTML)
   writeFileSync(join(fixtures, 'book', `${BOOK_A}.html`), bookPage('Тихая книга', null, 1994))
   writeFileSync(join(fixtures, 'book', `${BOOK_B}.html`), bookPage('Зимний роман', 'Иван Тестов', 1977))
+  // Первоисточник новости: только метаданные, текст статьи редактором не читается.
+  writeFileSync(join(fixtures, 'article', 'fresh-one.html'), '<html><head>'
+    + '<meta property="og:site_name" content="«Литературная газета» – старейшее издание">'
+    + `<meta property="og:article:published_time" content="${new Date().toISOString()}">`
+    + '<meta property="article:tag" content="книги">'
+    + '</head><body>текст статьи редактором не используется</body></html>')
 }
 
 const cli = join(process.cwd(), 'editor-cli.mjs')
@@ -510,5 +518,118 @@ describe('19. Финальная надёжность редактора (Phase 
     assert.equal(summary.selected.source, `https://bukleb.ru/book/${ids[10]}`)
     assert.equal(summary.bookFacts.skippedUsedBooks, 10)
     assert.equal(summary.bookFacts.requests, 2)
+  })
+})
+
+describe('20. Качество редактора (Phase 2D)', () => {
+  const topic = {
+    kind: 'book',
+    key: 'a'.repeat(64),
+    source: `https://bukleb.ru/book/${BOOK_A}`,
+    book: { id: BOOK_A, title: 'Тихая книга', author: null, year: 1994 },
+    mentions: 2,
+  }
+
+  it('parseSourceFacts берёт только проверяемые факты и решает, достаточно ли их', () => {
+    const rich = '<meta property="og:site_name" content="«Литературная газета» – старейшее издание">'
+      + '<meta property="og:article:published_time" content="2026-12-12T09:00:27+03:00">'
+      + '<meta property="article:tag" content="книги">'
+    const facts = parseSourceFacts(rich, { url: 'https://lgz.ru/article/x/' })
+    assert.equal(facts.siteName, '«Литературная газета»')
+    assert.equal(facts.publishedAt, '2026-12-12')
+    assert.deepEqual(facts.keywords, ['книги'])
+    assert.equal(facts.host, 'lgz.ru')
+    assert.equal(facts.sufficient, true)
+
+    assert.equal(parseSourceFacts('<html><body>текст</body></html>').sufficient, false)
+  })
+
+  it('финальный вопрос не повторяется в соседних прогонах', () => {
+    const first = composePost(topic)
+    const second = composePost(topic, { lastQuestionIndex: first.questionIndex })
+    const third = composePost(topic, { lastQuestionIndex: second.questionIndex })
+    assert.notEqual(second.questionIndex, first.questionIndex)
+    assert.notEqual(second.question, first.question)
+    assert.notEqual(third.questionIndex, second.questionIndex)
+  })
+
+  it('CLI сохраняет вопрос и не повторяет его в следующем прогоне', () => {
+    writeFixtures()
+    const first = JSON.parse(runCli().stdout)
+    const second = JSON.parse(runCli().stdout)
+    assert.ok(first.post.question)
+    assert.notEqual(second.post.question, first.post.question)
+    const rotation = JSON.parse(readFileSync(join(work, 'rotation.json'), 'utf8'))
+    assert.equal(rotation.lastQuestionIndex, second.post.questionIndex)
+  })
+
+  it('недоступный первоисточник: новость пропускается, прогон продолжается', () => {
+    writeFixtures()
+    rmSync(join(fixtures, 'article'), { recursive: true, force: true })
+
+    const result = runCli()
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.selected.kind, 'book')
+    assert.deepEqual(summary.newsSkipped.map((item) => item.reason), ['http_404'])
+  })
+
+  it('первоисточник без проверяемых фактов пропускается, а не додумывается', () => {
+    writeFixtures()
+    writeFileSync(join(fixtures, 'article', 'fresh-one.html'), '<html><body>без метаданных</body></html>')
+
+    const result = runCli()
+
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.selected.kind, 'book')
+    assert.deepEqual(summary.newsSkipped.map((item) => item.reason), ['source_facts_insufficient'])
+  })
+
+  it('в итоговых текстах нет пользовательского контента и заголовка первоисточника', () => {
+    writeFixtures()
+    const runs = [JSON.parse(runCli().stdout), JSON.parse(runCli().stdout)]
+
+    for (const run of runs) {
+      const post = readFileSync(join(run.workDir, 'post.txt'), 'utf8')
+      assert.ok(!post.includes(USER_MARKER))
+      assert.ok(!post.includes('Свежий материал книжного издания'))
+      assert.match(post, /https:\/\/bukleb\.ru\//)
+    }
+    assert.equal(runs[0].selected.kind, 'news')
+    assert.equal(runs[1].selected.kind, 'book')
+
+    // Новостной пост содержит только проверяемые факты первоисточника.
+    const newsPost = readFileSync(join(runs[0].workDir, 'post.txt'), 'utf8')
+    assert.match(newsPost, /«Литературная газета»/)
+    assert.match(newsPost, /материал от \d{1,2} [а-я]+ \d{4}/u)
+    assert.match(newsPost, /Темы материала: книги/)
+  })
+
+  it('некорректный lastQuestionIndex — fail-closed', () => {
+    writeFixtures()
+    mkdirSync(work, { recursive: true })
+    const rotationPath = join(work, 'rotation.json')
+    writeFileSync(rotationPath, JSON.stringify({ lastKind: 'news', lastQuestionIndex: 99 }))
+    const before = readFileSync(rotationPath, 'utf8')
+
+    const result = runCli()
+
+    assert.equal(result.status, 3, result.stdout)
+    assert.match(result.stderr, /lastQuestionIndex/)
+    assert.equal(readFileSync(rotationPath, 'utf8'), before)
+  })
+
+  it('--post-file подставляет текст агента и проводит его через тот же гейт', () => {
+    writeFixtures()
+    const file = join(dir, 'agent-post.txt')
+    writeFileSync(file, 'Оригинальный текст агента о книге.\n\nКаталог: https://bukleb.ru/books\n')
+
+    const result = runCli(['--post-file', file])
+
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.equal(summary.post.claims.composedBy, 'agent')
+    assert.match(readFileSync(join(summary.workDir, 'post.txt'), 'utf8'), /Оригинальный текст агента/)
   })
 })

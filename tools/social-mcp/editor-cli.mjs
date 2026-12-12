@@ -16,8 +16,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { collectSite } from './lib/collect.mjs'
-import { KIND_ORDER, SITE_BASE, buildCandidates, composePost, selectTopic } from './lib/topics.mjs'
+import { collectSite, collectSourceFacts } from './lib/collect.mjs'
+import { KIND_ORDER, QUESTIONS, SITE_BASE, buildCandidates, composePost, selectTopic } from './lib/topics.mjs'
 import { evaluate, sourceHash } from './lib/gate.mjs'
 
 const argv = process.argv.slice(2)
@@ -43,6 +43,7 @@ const fixturesDir = valueOf('--fixtures')
 // тесты зависели бы от сети.
 const checkLinks = !argv.includes('--no-link-check')
 const bookFactLimit = Number(valueOf('--book-fact-limit') ?? 10)
+const postFile = valueOf('--post-file')
 
 // Маркер инициализации: после первого успешного прогона хранилище считается
 // созданным, и пропажа любого файла состояния означает потерю истории — это
@@ -73,6 +74,7 @@ if (existsSync(usedFile)) {
 // Ротация тоже fail-closed: повреждённое состояние нельзя молча считать
 // отсутствующим, иначе чередование типов ломается незаметно.
 let lastKind = null
+let lastQuestionIndex = null
 if (existsSync(rotationFile)) {
   let parsed
   try {
@@ -84,6 +86,12 @@ if (existsSync(rotationFile)) {
     fail('rotation.json имеет неверный формат (ожидается {"lastKind": "news|book"}) — прогон остановлен, файл не изменён', 3)
   }
   lastKind = parsed.lastKind
+  if (parsed.lastQuestionIndex !== undefined && parsed.lastQuestionIndex !== null) {
+    if (!Number.isInteger(parsed.lastQuestionIndex) || parsed.lastQuestionIndex < 0 || parsed.lastQuestionIndex >= QUESTIONS.length) {
+      fail('rotation.json: lastQuestionIndex должен быть целым числом в диапазоне вопросов — прогон остановлен, файл не изменён', 3)
+    }
+    lastQuestionIndex = parsed.lastQuestionIndex
+  }
 }
 
 const usedSet = new Set(used)
@@ -93,27 +101,54 @@ const runId = new Date().toISOString().replace(/[:.]/g, '-')
 const runDir = join(workRoot, 'runs', runId)
 mkdirSync(runDir, { recursive: true })
 
-// Офлайн-режим: те же три страницы и страницы книг из файлов <path>.html.
+// Офлайн-режим: те же страницы, страницы книг и первоисточники из файлов
+// <path>.html относительно каталога фикстур.
 const fixtureFetch = (dir) => async (url) => {
-  const file = join(dir, `${new URL(url).pathname.replace(/^\//, '')}.html`)
+  const path = new URL(url).pathname.replace(/^\//, '').replace(/\/+$/, '')
+  const file = join(dir, `${path}.html`)
   if (!existsSync(file)) return { ok: false, status: 404, text: async () => '' }
   return { ok: true, status: 200, text: async () => readFileSync(file, 'utf8') }
 }
 
+const fetchImpl = fixturesDir ? fixtureFetch(resolve(fixturesDir)) : globalThis.fetch
 const now = new Date()
 const collected = await collectSite({
-  fetchImpl: fixturesDir ? fixtureFetch(resolve(fixturesDir)) : globalThis.fetch,
+  fetchImpl,
   now,
   bookFactLimit,
   isBookUsed: (id) => usedSet.has(bookKey(id)),
 })
+
+// Первоисточники: изучаем не больше newsFactLimit свежих новостей и оставляем
+// только те, у которых фактов достаточно для честного поста. Новость без
+// проверяемых фактов пропускается, а не додумывается.
+const newsFactLimit = Number(valueOf('--news-fact-limit') ?? 2)
+const freshNews = collected.news
+  .filter((item) => {
+    const time = Date.parse(item.publishedAt ?? '')
+    const age = now.getTime() - time
+    return Number.isFinite(time) && age <= freshDays * 24 * 60 * 60 * 1000 && age >= -24 * 60 * 60 * 1000
+  })
+  .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)))
+  .slice(0, newsFactLimit)
+
+const newsSkipped = []
+const newsWithFacts = []
+for (const item of freshNews) {
+  const { facts, error } = await collectSourceFacts(item.source, { fetchImpl })
+  if (!facts?.sufficient) {
+    newsSkipped.push({ source: item.source, reason: error?.reason ?? 'source_facts_insufficient' })
+    continue
+  }
+  newsWithFacts.push({ ...item, facts })
+}
 
 // Факты о книгах берём со страниц книг по ID из агрегатов обсуждений;
 // первая страница каталога остаётся резервным источником фактов.
 const factsById = new Map([...collected.books, ...collected.discussedBooks].map((book) => [book.id, book]))
 const books = collected.discussions.books.map((item) => factsById.get(item.id)).filter(Boolean)
 
-const candidates = buildCandidates({ news: collected.news, books, discussions: collected.discussions, now, freshDays })
+const candidates = buildCandidates({ news: newsWithFacts, books, discussions: collected.discussions, now, freshDays })
 const { topic, kind, skipped, order } = selectTopic({ candidates, used, lastKind })
 
 const summary = {
@@ -129,6 +164,7 @@ const summary = {
     discussions: collected.discussions,
   },
   sourceErrors: collected.errors,
+  newsSkipped,
   candidates: candidates.length,
   candidatesByKind: KIND_ORDER.reduce((acc, item) => ({ ...acc, [item]: candidates.filter((candidate) => candidate.kind === item).length }), {}),
   rotation: { lastKind, order },
@@ -146,16 +182,30 @@ let exitCode = 1
 if (collected.errors.filter((error) => ['news', 'books', 'discussions'].includes(error.source)).length >= 3) {
   exitCode = 2
 } else if (topic) {
-  const composed = composePost(topic)
+  // --post-file позволяет подставить текст, написанный агентом DSH (Phase 3):
+  // он проходит тот же гейт и то же состояние, что и шаблонный текст.
+  const composed = postFile
+    ? {
+      text: readFileSync(resolve(postFile), 'utf8').trim(),
+      link: topic.source,
+      question: null,
+      questionIndex: null,
+      claims: { composedBy: 'agent' },
+    }
+    : composePost(topic, { lastQuestionIndex })
   const decision = await evaluate({ text: composed.text, source: topic.source, dryRun: true, checkLinks })
 
   writeFileSync(join(runDir, 'candidate.json'), JSON.stringify({ topic, considered: candidates }, null, 2))
   writeFileSync(join(runDir, 'post.txt'), `${composed.text}\n`)
   writeFileSync(join(runDir, 'decision.json'), JSON.stringify(decision, null, 2))
-  writeFileSync(rotationFile, JSON.stringify({ lastKind: kind, updatedAt: now.toISOString() }, null, 2))
+  writeFileSync(rotationFile, JSON.stringify({
+    lastKind: kind,
+    lastQuestionIndex: composed.questionIndex ?? lastQuestionIndex,
+    updatedAt: now.toISOString(),
+  }, null, 2))
 
   summary.decision = { allowed: decision.allowed, code: decision.code, reasons: decision.reasons }
-  summary.post = { link: composed.link, length: composed.text.length, question: composed.question, claims: composed.claims }
+  summary.post = { link: composed.link, length: composed.text.length, question: composed.question, questionIndex: composed.questionIndex, claims: composed.claims }
 
   // Тема считается использованной, если единственная причина отказа — dry-run.
   const policyReasons = decision.reasons.filter((reason) => reason !== 'dry_run')

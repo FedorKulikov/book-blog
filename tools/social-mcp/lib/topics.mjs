@@ -25,13 +25,31 @@ const BOOK_FRAMES = [
   'Если выбираете, что почитать: в каталоге есть книга, которую стоит рассмотреть.',
   'Одна из книг каталога «Хлеба и букв» — для тех, кто выбирает следующее чтение.',
 ]
-const QUESTIONS = [
+export const QUESTIONS = [
   'Что для вас важнее при выборе книги — тема, автор или рекомендация читателя?',
   'А вы уже читали что-то из этого — или только присматриваетесь?',
   'Какую книгу вы сейчас отложили «на потом» и почему?',
 ]
 
 const pick = (list, key) => list[Number.parseInt(String(key).slice(0, 8), 16) % list.length]
+
+// Финальный вопрос не повторяется в соседних прогонах: если выпал тот же
+// индекс, берём следующий. lastQuestionIndex хранится в состоянии и переживает
+// перезапуск процесса.
+export function pickQuestion(key, lastQuestionIndex = null) {
+  let index = Number.parseInt(String(key).slice(0, 8), 16) % QUESTIONS.length
+  if (Number.isInteger(lastQuestionIndex) && lastQuestionIndex === index) index = (index + 1) % QUESTIONS.length
+  return { index, text: QUESTIONS[index] }
+}
+
+const MONTHS_GENITIVE = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
+
+export const formatDateRu = (isoDate) => {
+  const time = Date.parse(`${isoDate}T00:00:00Z`)
+  if (!Number.isFinite(time)) return null
+  const date = new Date(time)
+  return `${date.getUTCDate()} ${MONTHS_GENITIVE[date.getUTCMonth()]} ${date.getUTCFullYear()}`
+}
 
 export function buildCandidates({ news = [], books = [], discussions = null, now = new Date(), freshDays = FRESH_DAYS } = {}) {
   const mentionsById = new Map((discussions?.books ?? []).map((item) => [item.id, item.count]))
@@ -51,6 +69,7 @@ export function buildCandidates({ news = [], books = [], discussions = null, now
       publisher: item.publisher || '',
       title: item.title,
       publishedAt: item.publishedAt,
+      facts: item.facts ?? null,
     })
   }
 
@@ -92,8 +111,8 @@ export function selectTopic({ candidates = [], used = [], lastKind = null } = {}
 
 // Текст поста: собственные формулировки, факты каталога и ссылка на
 // канонический bukleb.ru. Заголовок внешнего материала в текст не попадает.
-export function composePost(topic, { canonical = SITE_BASE } = {}) {
-  const question = pick(QUESTIONS, topic.key)
+export function composePost(topic, { canonical = SITE_BASE, lastQuestionIndex = null } = {}) {
+  const { index: questionIndex, text: question } = pickQuestion(topic.key, lastQuestionIndex)
 
   if (topic.kind === 'book') {
     const { book } = topic
@@ -108,19 +127,32 @@ export function composePost(topic, { canonical = SITE_BASE } = {}) {
     if (topic.mentions >= 2) lines.push('', `Книга упоминается в ${topic.mentions} обсуждениях каталога.`)
     else if (topic.mentions === 1) lines.push('', 'В каталоге есть обсуждение этой книги.')
     lines.push('', `Каталог: ${topic.source}`, '', question)
-    return { text: lines.join('\n'), link: topic.source, question, claims: { mentions: topic.mentions } }
+    return { text: lines.join('\n'), link: topic.source, question, questionIndex, claims: { mentions: topic.mentions } }
   }
 
-  const source = topic.host ? `Первоисточник — ${topic.host}: ссылка и дата видны в ленте.` : 'Первоисточник указан в ленте.'
-  const text = [
-    pick(NEWS_FRAMES, topic.key),
+  // Новостной пост строится только на проверяемых фактах первоисточника:
+  // издание, дата публикации, рубрика и теги. Чужой заголовок, описание и
+  // формулировки не используются, поэтому содержание не «пересказывается» —
+  // детали остаются по ссылке у первоисточника.
+  const facts = topic.facts ?? {}
+  const date = facts.publishedAt ? formatDateRu(facts.publishedAt) : null
+  const lines = [pick(NEWS_FRAMES, topic.key), '']
+  lines.push(date ? `${facts.siteName} — материал от ${date}.` : `${facts.siteName} — новый материал.`)
+  if (facts.section) lines.push(`Рубрика: ${facts.section}.`)
+  if (facts.keywords?.length) lines.push(`Темы материала: ${facts.keywords.join(', ')}.`)
+  lines.push(
     '',
-    source,
-    'Чужие тексты мы не пересказываем и не копируем.',
+    `Мы не пересказываем чужие тексты: детали — у первоисточника (${facts.host || topic.host}).`,
     '',
     `Лента новостей: ${canonical}/news`,
     '',
     question,
-  ].join('\n')
-  return { text, link: `${canonical}/news`, question, claims: {} }
+  )
+  return {
+    text: lines.join('\n'),
+    link: `${canonical}/news`,
+    question,
+    questionIndex,
+    claims: { site: facts.siteName ?? null, date: facts.publishedAt ?? null, keywords: facts.keywords ?? [] },
+  }
 }

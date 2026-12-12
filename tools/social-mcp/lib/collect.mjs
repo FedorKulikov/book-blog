@@ -51,8 +51,10 @@ export function extractAnchors(html) {
 }
 
 // Парсер только для обсуждений: захватывает исключительно значения href и не
-// материализует внутренний HTML ссылок, то есть текст постов, их заголовки и
-// имена авторов не читаются даже в память процесса.
+// извлекает внутренний HTML ссылок. Исходный HTML страницы, разумеется,
+// находится в памяти процесса; утверждается лишь то, что пользовательские
+// тексты не становятся данными редактора — они не извлекаются, не сохраняются
+// и не попадают в посты.
 export function extractHrefs(html) {
   const hrefs = []
   const re = /<a\b[^>]*href="([^"]+)"/gi
@@ -133,8 +135,9 @@ export function parseBookFacts(html) {
   return { title, author: author && author.length <= 60 ? author : null, year: year ? Number(year) : null }
 }
 
-// Обсуждения: агрегаты по карточкам. Из каждой карточки берутся только
-// href-атрибуты, поэтому текст поста, его заголовок и имя автора не читаются.
+// Обсуждения: агрегаты по карточкам. Из каждой карточки читаются только
+// значения href, поэтому пользовательские тексты не извлекаются в данные
+// редактора: они не сохраняются и не публикуются.
 export function parseDiscussionSignals(html) {
   const source = String(html ?? '')
   const cards = source.includes('<article') ? source.split(/<article\b/i).slice(1) : [source]
@@ -197,6 +200,74 @@ export async function collectBookFacts(ids, { fetchImpl = globalThis.fetch, base
     }
   }
   return { books, errors }
+}
+
+// Проверяемые факты о первоисточнике: издание, дата публикации, рубрика и теги.
+// Текст статьи, её заголовок и описания не используются как материал поста —
+// из описания берётся только сам факт его наличия.
+const decodeEntities = (value) => String(value ?? '')
+  .replace(/&quot;/g, '"')
+  .replace(/&#0?39;|&apos;/g, "'")
+  .replace(/&laquo;|&raquo;/g, '"')
+  .replace(/&nbsp;/g, ' ')
+  .replace(/&amp;/g, '&')
+  .trim()
+
+const metaContent = (html, name) => {
+  const source = String(html ?? '')
+  const patterns = [
+    new RegExp(`<meta[^>]*(?:property|name)="${name}"[^>]*content="([^"]*)"`, 'i'),
+    new RegExp(`<meta[^>]*content="([^"]*)"[^>]*(?:property|name)="${name}"`, 'i'),
+  ]
+  for (const pattern of patterns) {
+    const match = pattern.exec(source)
+    if (match) return decodeEntities(match[1])
+  }
+  return ''
+}
+
+export function parseSourceFacts(html, { url = '' } = {}) {
+  const siteRaw = metaContent(html, 'og:site_name')
+  // «Литературная газета» – старейшее издание → оставляем только название.
+  const siteName = siteRaw.split(/\s[–—-]\s/)[0].trim()
+  const publishedRaw = metaContent(html, 'og:article:published_time') || metaContent(html, 'article:published_time')
+  const time = Date.parse(publishedRaw)
+  const publishedAt = Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : null
+  const section = metaContent(html, 'og:article:section') || metaContent(html, 'article:section')
+  const tags = [
+    ...String(html ?? '').matchAll(/<meta[^>]*(?:property|name)="(?:og:)?article:tag"[^>]*content="([^"]*)"/gi),
+  ].map((match) => decodeEntities(match[1])).filter(Boolean)
+  const keywordMeta = metaContent(html, 'keywords')
+  const keywords = [...new Set([...tags, ...keywordMeta.split(',').map((item) => item.trim())].filter(Boolean))].slice(0, 6)
+  const hasDescription = Boolean(metaContent(html, 'og:description') || metaContent(html, 'description'))
+
+  return {
+    url,
+    host: url ? (() => { try { return new URL(url).host.toLowerCase() } catch { return '' } })() : '',
+    siteName: siteName || null,
+    publishedAt,
+    section: section || null,
+    keywords,
+    hasDescription,
+    // Фактов достаточно, только если источник опознан и есть дата или тема.
+    sufficient: Boolean(siteName) && Boolean(publishedAt || section || keywords.length),
+  }
+}
+
+export async function collectSourceFacts(url, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  try {
+    const response = await fetchImpl(url, {
+      headers: { accept: 'text/html' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response?.ok) return { facts: null, error: { source: url, reason: `http_${response?.status ?? 'unknown'}` } }
+    const facts = parseSourceFacts(await response.text(), { url })
+    if (!facts.sufficient) return { facts, error: { source: url, reason: 'source_facts_insufficient' } }
+    return { facts, error: null }
+  } catch (error) {
+    return { facts: null, error: { source: url, reason: error?.cause?.code ?? error?.code ?? error?.name ?? 'fetch_failed' } }
+  }
 }
 
 export async function collectSite({
