@@ -76,19 +76,37 @@ export function hostOf(link) {
   }
 }
 
+// Состояния черновика, которые умеет классифицировать гейт. Файл с любым
+// другим состоянием считается невалидным: по нему нельзя понять, ушла ли
+// публикация, поэтому гейт обязан отказать.
+export const KNOWN_STATUSES = new Set(['draft', 'sending', 'published', 'failed', 'unknown'])
+
+// Чтение хранилища черновиков. Повреждённый или невалидный файл больше не
+// пропускается молча: он делает хранилище неполным (complete: false), а гейт
+// при неполном хранилище публикацию запрещает.
 export function readDrafts(dir = draftsDir()) {
-  if (!existsSync(dir)) return []
+  if (!existsSync(dir)) return { drafts: [], present: false, complete: true, errors: [] }
   const drafts = []
+  const errors = []
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.json')) continue
+    const expectedId = name.slice(0, -'.json'.length)
     try {
       const draft = JSON.parse(readFileSync(join(dir, name), 'utf8'))
-      if (draft && typeof draft === 'object' && draft.id) drafts.push(draft)
+      if (!draft || typeof draft !== 'object' || !draft.id || String(draft.id) !== expectedId) {
+        errors.push({ file: name, reason: 'invalid_draft' })
+        continue
+      }
+      if (!KNOWN_STATUSES.has(draft.status)) {
+        errors.push({ file: name, reason: 'unknown_status' })
+        continue
+      }
+      drafts.push(draft)
     } catch {
-      // Битый файл черновика не должен ломать гейт: он просто не учитывается.
+      errors.push({ file: name, reason: 'unreadable_draft' })
     }
   }
-  return drafts
+  return { drafts, present: true, complete: errors.length === 0, errors }
 }
 
 // Журнал читается целиком и проверяется на целостность: неразбираемая строка
@@ -111,6 +129,8 @@ export function readJournal(file = journalPath()) {
 }
 
 const asJournal = (journal) => (Array.isArray(journal) ? { records: journal, present: true, complete: true } : journal)
+
+const asDraftStore = (store) => (Array.isArray(store) ? { drafts: store, present: true, complete: true, errors: [] } : store)
 
 // Удобный доступ к записям журнала (используется тестами и CLI).
 export function readJournalRecords(file = journalPath()) {
@@ -207,7 +227,8 @@ export async function evaluate(options = {}) {
     minIntervalHours = MIN_INTERVAL_HOURS,
   } = options
 
-  const drafts = options.drafts ?? readDrafts()
+  const store = asDraftStore(options.drafts ?? readDrafts())
+  const drafts = store.drafts
   const journal = asJournal(options.journal ?? readJournal())
   const trimmed = String(text ?? '').trim()
   const reasons = []
@@ -219,6 +240,9 @@ export async function evaluate(options = {}) {
     historySize: 0,
     journalPresent: journal.present,
     journalComplete: journal.complete,
+    draftStorePresent: store.present,
+    draftStoreComplete: store.complete,
+    draftStoreErrors: store.errors.map((item) => item.file),
   }
 
   if (!trimmed) reasons.push('text_required')
@@ -254,6 +278,10 @@ export async function evaluate(options = {}) {
       }
     }
   }
+
+  // Целостность хранилища черновиков: повреждённый или невалидный файл может
+  // скрывать публикацию в состоянии sending/unknown/published, поэтому отказ.
+  if (store.present && !store.complete) reasons.push('draft_store_incomplete')
 
   // Целостность журнала: пустой журнал без черновиков — честно новый магазин,
   // а вот нечитаемый или пропавший при наличии черновиков журнал — отказ.

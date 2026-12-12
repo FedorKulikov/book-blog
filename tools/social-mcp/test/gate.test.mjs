@@ -320,3 +320,70 @@ describe('13. История публикаций: слияние по draftId �
     assert.equal(afterDryRun.allowed, true, JSON.stringify(afterDryRun.reasons))
   })
 })
+
+describe('14. Целостность хранилища черновиков', () => {
+  // Повреждённый файл черновика: валидный JSON заменяется обрывком.
+  const corrupt = (draft) => {
+    writeDraft(draft)
+    writeFileSync(join(dir, 'drafts', `${draft.id}.json`), '{"op": "broken"')
+    return draft
+  }
+
+  for (const status of ['sending', 'unknown', 'published']) {
+    it(`повреждённый черновик (${status}) с корректным журналом блокирует публикацию`, async () => {
+      const draft = corrupt(makeDraft({ status, publishedAt: daysAgo(1), sendingStartedAt: daysAgo(1), createdAt: daysAgo(1) }))
+      writeJournal([{ op: 'publish_result', draftId: draft.id, outcome: status, at: daysAgo(1) }])
+
+      const decision = await judge()
+
+      assert.equal(decision.allowed, false)
+      assert.equal(decision.code, 'draft_store_incomplete')
+      assert.equal(decision.details.draftStoreComplete, false)
+      assert.deepEqual(decision.details.draftStoreErrors, [`${draft.id}.json`])
+    })
+
+    it(`повреждённый черновик (${status}) без журнала блокирует публикацию`, async () => {
+      corrupt(makeDraft({ status, publishedAt: daysAgo(1), sendingStartedAt: daysAgo(1), createdAt: daysAgo(1) }))
+      rmSync(join(dir, 'journal.jsonl'), { force: true })
+
+      const decision = await judge()
+
+      assert.equal(decision.allowed, false)
+      assert.equal(decision.code, 'draft_store_incomplete')
+      assert.equal(decision.details.draftStorePresent, true)
+      assert.equal(decision.details.draftStoreComplete, false)
+    })
+  }
+
+  it('черновик с неизвестным состоянием блокирует публикацию', async () => {
+    const draft = makeDraft({ status: 'teleported' })
+    writeDraft(draft)
+
+    const decision = await judge()
+
+    assert.equal(decision.allowed, false)
+    assert.ok(decision.reasons.includes('draft_store_incomplete'), JSON.stringify(decision.reasons))
+    assert.deepEqual(decision.details.draftStoreErrors, [`${draft.id}.json`])
+  })
+
+  it('черновик с id, не совпадающим с именем файла, блокирует публикацию', async () => {
+    mkdirSync(join(dir, 'drafts'), { recursive: true })
+    writeFileSync(join(dir, 'drafts', 'foreign.json'), JSON.stringify(makeDraft({ id: randomUUID() })))
+
+    const decision = await judge()
+
+    assert.equal(decision.allowed, false)
+    assert.ok(decision.reasons.includes('draft_store_incomplete'), JSON.stringify(decision.reasons))
+    assert.deepEqual(decision.details.draftStoreErrors, ['foreign.json'])
+  })
+
+  it('отсутствие каталога черновиков в новом хранилище допустимо', async () => {
+    rmSync(join(dir, 'drafts'), { recursive: true, force: true })
+
+    const decision = await judge()
+
+    assert.equal(decision.details.draftStorePresent, false)
+    assert.equal(decision.details.draftStoreComplete, true)
+    assert.equal(decision.allowed, true, JSON.stringify(decision.reasons))
+  })
+})
