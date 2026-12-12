@@ -14,6 +14,32 @@
 # сетевой выключатель публикации тоже выключен. Это техническая блокировка:
 # publish_draft не регистрируется вовсе. В Phase 2 флаги переключаются здесь,
 # а не в профиле desktop.
+# Локальное хранилище credentials: в штатном профиле headless запись выключена
+# (disabled: true), поэтому провайдер не мог разрешить apiKeyEnv=DEEPSEEK_API_KEY
+# и запуск падал с MISSING_CREDENTIAL. Включаем запись и явно указываем
+# существующий файл хранилища. Здесь только путь — ни значений, ни копий секретов.
+- id: credentials
+  disabled: false
+  config:
+    path: C:\Users\Fedor\.dsh\.credentials.yaml
+# Рабочий маршрут профиля desktop — polza (OpenAI-совместимый Chat Completions
+# Пользы, ключ POLZA_API_KEY из того же хранилища). В headless-профиле плагин
+# Пользы не установлен, поэтому маршрут описывается штатным адаптером llm-pi-ai.
+# Здесь только имя учётных данных и публичный адрес — значений секретов нет.
+- id: llm-pi-ai
+  config:
+    providers:
+      polza:
+        apiKeyEnv: POLZA_API_KEY
+        api: openai-completions
+        baseURL: https://polza.ai/api/v1
+        models:
+          - id: deepseek/deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash
+- id: agent-default-model
+  config:
+    provider: polza
+    model: deepseek/deepseek-v4.1-flash
 - insert:
     - id: mcp-book-blog-social-headless
       name: '@deepseek-ai/dsh-mcp-client'

@@ -23,6 +23,35 @@ dsh --profile headless --patch tools\social-mcp\headless\smm-headless.patch.yml 
 (`$DSH_HOME/.credentials.yaml`). `SOCIAL_SOCKS_PROXY`, `SOCIAL_STATE_DIR` и
 адресат `@bukleb` секретами не являются.
 
+## Маршрут модели и credentials
+
+Штатный профиль `headless` не запускался по двум причинам, обе устранены в overlay:
+
+1. Запись `credentials` (`@deepseek-ai/dsh-credentials-local`) в нём **выключена**
+   (`disabled: true`), поэтому провайдер не мог разрешить `apiKeyEnv` и падал с
+   `MISSING_CREDENTIAL`. Overlay включает запись и указывает существующий файл
+   хранилища: `path: C:\Users\Fedor\.dsh\.credentials.yaml`. В конфигурации
+   только путь — значений секретов там нет.
+2. Ключ официального маршрута `deepseek-official` (`refs.DEEPSEEK_API_KEY`)
+   хранилище отдаёт, но DeepSeek отвечает
+   `Authentication Fails, Your api key: ****2ad1 is invalid`. Поэтому overlay
+   описывает **тот же рабочий маршрут, что и desktop**: `polza`
+   (OpenAI-совместимый Chat Completions Пользы), модель
+   `deepseek/deepseek-v4.1-flash`, `apiKeyEnv: POLZA_API_KEY`,
+   `baseURL: https://polza.ai/api/v1`. Плагин Пользы в headless-профиль не
+   устанавливается: маршрут поднимает штатный адаптер `llm-pi-ai`.
+
+Как DSH разрешает ссылки: в конфигурации указывается **имя** ключа
+(`apiKeyEnv: POLZA_API_KEY`), значение берётся из хранилища credentials при
+каждом запросе; сохранённое значение имеет приоритет над переменной окружения.
+Поэтому ротация ключа не требует правок конфигурации, а секреты не попадают
+ни в overlay, ни в Git.
+
+Проверено: `dsh --profile headless --patch … "<задача>"` завершается с кодом 0
+без интерактивного диалога; Social MCP подключён (`social_status`,
+`journal_tail`, `telegram_bot_rights`, `telegram_channel_info`, `draft_create`,
+`draft_list`, `draft_show`), `publish_draft` отсутствует.
+
 ## Права и автономность
 
 - `approval: never` в DSH не «разрешать всё», а «не спрашивать»: политика
