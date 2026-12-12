@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import {
   SocialError, config, telegram, telegramBotRights,
 } from './lib/api.mjs'
-import { createDraft, listDrafts, publishDraft, readDraft } from './lib/drafts.mjs'
+import { createDraft, listDrafts, publishDraft, readDraft, updateDraft } from './lib/drafts.mjs'
 import { tail } from './lib/journal.mjs'
 
 const PROTOCOL_VERSION = '2024-11-05'
@@ -28,6 +28,7 @@ export const BASE_TOOLS = [
   { name: 'draft_create', description: 'Создать Telegram-черновик для канала @bukleb. Публикация не выполняется.', inputSchema: objectSchema({ platform: { type: 'string', enum: ['telegram'] }, text: stringField('Текст публикации'), imagePath: stringField('Локальный файл внутри SOCIAL_MEDIA_INBOX; URL и Telegram file_id не поддерживаются. С изображением текст не длиннее 1024 символов'), scheduledAt: stringField('ISO-дата отложенной публикации') }, ['platform', 'text']) },
   { name: 'draft_list', description: 'Список черновиков и их статусов.', inputSchema: objectSchema({}) },
   { name: 'draft_show', description: 'Показать черновик полностью.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']) },
+  { name: 'draft_update', description: 'Изменить текст существующего Telegram-черновика в статусе draft. Публикация не выполняется; одобрение владельца при изменении снимается.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика'), text: stringField('Новый текст публикации') }, ['draftId', 'text']) },
 ]
 
 export const PUBLISH_TOOL = {
@@ -65,6 +66,8 @@ export async function callTool(name, args = {}, fetchImpl) {
       return listDrafts().filter(({ platform }) => platform === 'telegram').map(({ id, platform, status, target, createdAt, imageStoredPath, text }) => ({ id, platform, status, target, createdAt, hasImage: Boolean(imageStoredPath), preview: text.slice(0, 80) }))
     case 'draft_show':
       return readDraft(args.draftId)
+    case 'draft_update':
+      return updateDraft(args.draftId, args.text)
     case 'publish_draft': {
       const draft = readDraft(args.draftId)
       if (draft.platform !== 'telegram') throw new SocialError('platform_not_allowed')

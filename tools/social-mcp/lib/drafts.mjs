@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path'
 import { approvalsDir, append, draftsDir, stateDir } from './journal.mjs'
 import { assertDraftId } from './ids.mjs'
+import { evaluate } from './gate.mjs'
 import { copyImageIntoDraftStorage, readVerifiedDraftImage } from './media.mjs'
 import {
   SocialError, assertTelegramCanPost, assertTelegramTarget, assertVkTarget, config,
@@ -93,6 +94,65 @@ export function listDrafts() {
 }
 
 export const readDraft = (id) => readJson(draftPath(id), 'draft_not_found')
+
+// Редактировать можно только черновик в статусе draft: отправленные,
+// отправляющиеся и неопределившиеся записи не меняются, чтобы текст черновика
+// не разошёлся с тем, что уже могло уйти в канал.
+export const EDITABLE_STATUSES = new Set(['draft'])
+
+export async function updateDraft(id, text, options = {}) {
+  const draftId = assertDraftId(id)
+  const draft = readDraft(draftId)
+  if (draft.platform !== 'telegram') throw new SocialError('platform_not_allowed')
+  if (!EDITABLE_STATUSES.has(draft.status)) throw new SocialError('draft_update_status_forbidden', draft.status)
+
+  const next = String(text ?? '').trim()
+  if (!next) throw new SocialError('text_required')
+  if (next.length > 4096) throw new SocialError('text_too_long')
+  const captionLength = Array.from(next).length
+  if (draft.imageStoredPath && captionLength > 1024) {
+    throw new SocialError('telegram_caption_too_long', String(captionLength))
+  }
+
+  // Обновление проходит те же проверки, что и публикация, а сам черновик
+  // исключается из истории, чтобы не конфликтовать со своей же записью.
+  const decision = await evaluate({
+    text: next,
+    draftId,
+    status: draft.status,
+    hasImage: Boolean(draft.imageStoredPath),
+    dryRun: true,
+    checkLinks: options.checkLinks !== false,
+    fetchImpl: options.fetchImpl,
+  })
+  const policyReasons = decision.reasons.filter((reason) => reason !== 'dry_run')
+  if (policyReasons.length > 0) {
+    throw new SocialError('draft_update_gate_blocked', policyReasons.join(','))
+  }
+
+  // payloadHash пересчитывается по тем же полям, что и при создании, поэтому
+  // любое прежнее одобрение владельца перестаёт соответствовать черновику.
+  const payload = {
+    platform: draft.platform,
+    text: next,
+    imageSha256: draft.imageSha256 ?? null,
+    imageBytes: draft.imageBytes ?? null,
+    scheduledAt: draft.scheduledAt ?? null,
+    target: draft.target,
+  }
+  const approvalExisted = existsSync(approvalPath(draftId))
+  if (approvalExisted) rmSync(approvalPath(draftId))
+
+  const updated = writeDraft({
+    ...draft,
+    text: next,
+    payloadHash: payloadHash(payload),
+    updatedAt: new Date().toISOString(),
+  })
+  // Текст в журнал не пишется — только идентификатор, длина и факт снятия одобрения.
+  append({ op: 'draft_update', draftId, textLength: next.length, approvalCleared: approvalExisted })
+  return updated
+}
 
 export function approvalState(id) {
   const path = approvalPath(id)
