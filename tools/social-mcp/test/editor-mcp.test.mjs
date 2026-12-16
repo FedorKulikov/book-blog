@@ -59,6 +59,7 @@ beforeEach(async () => {
     editor: await import('../lib/editor.mjs'),
     drafts: await import('../lib/drafts.mjs'),
     journal: await import('../lib/journal.mjs'),
+    gate: await import('../lib/gate.mjs'),
   }
 })
 
@@ -182,11 +183,13 @@ describe('24. MCP-конвейер editor_plan / draft_create_checked', () => {
     )
   })
 
-  it('повторный editor_plan до использования не выбирает уже запланированную тему', async () => {
+  it('повторный editor_plan до использования переиспользует актуальный planned-план', async () => {
     const first = await m.server.callTool('editor_plan', {}, okFetch)
     const second = await m.server.callTool('editor_plan', {}, okFetch)
-    assert.notEqual(second.topicKey, first.topicKey)
-    assert.equal(second.kind, 'book')
+    assert.equal(second.planId, first.planId)
+    assert.equal(second.topicKey, first.topicKey)
+    assert.equal(second.reused, true)
+    assert.equal(readdirSync(plansDir()).filter((name) => name.endsWith('.json')).length, 1)
     assert.equal(draftFiles().length, 0)
   })
 
@@ -214,5 +217,118 @@ describe('24. MCP-конвейер editor_plan / draft_create_checked', () => {
     assert.ok(names.includes('draft_create_checked'))
     await assert.rejects(() => m.server.callTool('draft_create', { platform: 'telegram', text: 'x' }, okFetch), /tool_not_found/)
     await assert.rejects(() => m.server.callTool('publish_draft', { draftId: 'x' }, okFetch), /publish_tool_disabled/)
+  })
+})
+
+describe('25. Надёжность MCP-конвейера (Phase 4C)', () => {
+  const future = () => new Date(Date.now() + m.editor.PLAN_TTL_MS + 60_000)
+
+  it('параллельные editor_plan не создают два плана и переиспользуют planned', async () => {
+    const [first, second] = await Promise.all([
+      m.server.callTool('editor_plan', {}, okFetch),
+      m.server.callTool('editor_plan', {}, okFetch),
+    ])
+    assert.equal(first.planId, second.planId)
+    assert.equal(first.topicKey, second.topicKey)
+    assert.equal(readdirSync(plansDir()).filter((name) => name.endsWith('.json')).length, 1)
+    assert.equal(draftFiles().length, 0)
+  })
+
+  it('параллельные draft_create_checked с одним planId создают ровно один черновик', async () => {
+    const plan = await m.server.callTool('editor_plan', {}, okFetch)
+    const results = await Promise.all([
+      m.server.callTool('draft_create_checked', { planId: plan.planId, text: POST_TEXT }, okFetch),
+      m.server.callTool('draft_create_checked', { planId: plan.planId, text: POST_TEXT }, okFetch),
+    ])
+    assert.equal(results[0].id, results[1].id)
+    assert.equal(results.filter((item) => item.idempotent === false).length, 1)
+    assert.equal(draftFiles().length, 1)
+    assert.equal(m.journal.tail(50).filter((record) => record.op === 'draft_create').length, 1)
+  })
+
+  it('устаревший planned истекает, тема освобождается, а draft_create_checked даёт plan_expired', async () => {
+    const first = await m.server.callTool('editor_plan', {}, okFetch)
+    const later = future()
+
+    const second = await m.editor.editorPlan({ fetchImpl: okFetch, now: later })
+    assert.notEqual(second.planId, first.planId)
+    assert.equal(second.reused, false)
+    assert.equal(readJson(join(plansDir(), `${first.planId}.json`)).status, 'expired')
+    assert.equal(second.kind, 'book')
+
+    await assert.rejects(
+      () => m.editor.draftCreateChecked(first.planId, POST_TEXT, { fetchImpl: okFetch, now: later }),
+      /plan_expired/,
+    )
+    assert.equal(draftFiles().length, 0)
+  })
+
+  it('creating после неопределённого результата не истекает и не разблокируется', async () => {
+    const plan = await m.server.callTool('editor_plan', {}, okFetch)
+    const createDraftImpl = (input) => {
+      m.drafts.createDraft(input)
+      throw new Error('simulated crash after draft creation')
+    }
+    await assert.rejects(
+      () => m.editor.draftCreateChecked(plan.planId, POST_TEXT, { fetchImpl: okFetch, createDraftImpl }),
+      /simulated crash/,
+    )
+    const later = future()
+    const next = await m.editor.editorPlan({ fetchImpl: okFetch, now: later })
+    assert.notEqual(next.topicKey, plan.topicKey)
+    assert.equal(readJson(join(plansDir(), `${plan.planId}.json`)).status, 'creating')
+    await assert.rejects(
+      () => m.editor.draftCreateChecked(plan.planId, POST_TEXT, { fetchImpl: okFetch, now: later }),
+      /plan_state_uncertain/,
+    )
+    assert.equal(draftFiles().length, 1)
+  })
+
+  it('одинаковый текст в разных планах блокируется существующим черновиком draft', async () => {
+    const first = await m.server.callTool('editor_plan', {}, okFetch)
+    const created = await m.server.callTool('draft_create_checked', { planId: first.planId, text: POST_TEXT }, okFetch)
+    const second = await m.server.callTool('editor_plan', {}, okFetch)
+    assert.notEqual(second.topicKey, first.topicKey)
+
+    await assert.rejects(
+      () => m.server.callTool('draft_create_checked', { planId: second.planId, text: POST_TEXT }, okFetch),
+      (error) => error.code === 'draft_create_checked_blocked' && String(error.detail).includes('duplicate_text'),
+    )
+    assert.equal(draftFiles().length, 1)
+    assert.equal(created.status, 'draft')
+    assert.equal(readJson(join(plansDir(), `${second.planId}.json`)).status, 'planned')
+  })
+
+  it('источник существующего draft участвует в дедупликации, но не в недельном лимите', async () => {
+    const plan = await m.server.callTool('editor_plan', {}, okFetch)
+    await m.server.callTool('draft_create_checked', { planId: plan.planId, text: POST_TEXT }, okFetch)
+
+    const decision = await m.gate.evaluate({
+      text: 'Другой текст о книге.\n\nhttps://bukleb.ru/news',
+      source: plan.source,
+      dryRun: false,
+      checkLinks: false,
+    })
+    assert.equal(decision.details.publishedInWindow, 0, 'draft не входит в лимит опубликованных')
+    assert.ok(decision.reasons.includes('duplicate_source'), JSON.stringify(decision.reasons))
+  })
+
+  it('три черновика draft не исчерпывают недельный лимит публикаций', async () => {
+    for (const index of [1, 2, 3]) {
+      m.drafts.createDraft({ platform: 'telegram', text: `Черновик ${index}.\n\nhttps://bukleb.ru/news` })
+    }
+    const plan = await m.server.callTool('editor_plan', {}, okFetch)
+    const created = await m.server.callTool('draft_create_checked', { planId: plan.planId, text: POST_TEXT }, okFetch)
+    assert.equal(created.status, 'draft')
+    assert.equal(draftFiles().length, 4)
+
+    const decision = await m.gate.evaluate({
+      text: 'Ещё один новый текст.\n\nhttps://bukleb.ru/news',
+      source: 'https://example.org/new-source',
+      dryRun: false,
+      checkLinks: false,
+    })
+    assert.equal(decision.details.publishedInWindow, 0)
+    assert.equal(decision.reasons.length, 0, JSON.stringify(decision.reasons))
   })
 })

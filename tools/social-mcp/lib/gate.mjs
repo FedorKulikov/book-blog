@@ -31,6 +31,9 @@ export const MAX_CAPTION_LENGTH = 1024
 export const CANONICAL_HOST = 'bukleb.ru'
 // Состояния, которые считаются «уже отправлено или может быть отправлено».
 export const ACTIVE_STATUSES = new Set(['published', 'sending', 'unknown'])
+// Для дедупликации текста и источника учитываются и существующие черновики,
+// но в недельный лимит опубликованных сообщений они не входят.
+export const DEDUP_STATUSES = new Set(['draft', 'published', 'sending', 'unknown'])
 // Повторная отправка запрещена для этих состояний (в т.ч. своего же черновика).
 export const RESEND_FORBIDDEN = new Set(['published', 'sending', 'unknown'])
 
@@ -156,7 +159,7 @@ export function buildHistory({ drafts = [], journal = [], excludeDraftId = null 
 
   for (const draft of drafts) {
     if (draft.id === excludeDraftId) continue
-    if (!ACTIVE_STATUSES.has(draft.status)) continue
+    if (!DEDUP_STATUSES.has(draft.status)) continue
     const entry = ensure(draft.id)
     entry.status = draft.status
     entry.at = timestampOf(draft)
@@ -169,12 +172,22 @@ export function buildHistory({ drafts = [], journal = [], excludeDraftId = null 
     const draft = draftsById.get(draftId)
 
     if (record.op === 'gate_decision') {
-      // Решение без черновика публикацией не является; решение по неактивному
-      // черновику (например, ещё draft) тоже.
-      if (!draft || !ACTIVE_STATUSES.has(draft.status)) continue
+      // Решение без черновика публикацией не является; решение по черновику,
+      // который не участвует в дедупликации, тоже.
+      if (!draft || !DEDUP_STATUSES.has(draft.status)) continue
       const entry = ensure(draftId)
       if (!entry.sourceHash && record.sourceHash) entry.sourceHash = record.sourceHash
       if (!entry.contentHash && record.contentHash) entry.contentHash = record.contentHash
+      continue
+    }
+
+    // Связка «план → черновик»: источник сохраняется для дедупликации, пока
+    // черновик существует в статусе draft или активном состоянии.
+    if (record.op === 'editor_plan_used') {
+      if (!draft || !DEDUP_STATUSES.has(draft.status)) continue
+      const entry = ensure(draftId)
+      if (!entry.sourceHash) entry.sourceHash = record.sourceHash || record.topicKey || ''
+      if (!entry.contentHash && draft) entry.contentHash = contentHash(draft.text)
       continue
     }
 
