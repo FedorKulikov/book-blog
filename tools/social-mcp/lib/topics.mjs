@@ -111,6 +111,19 @@ export function selectTopic({ candidates = [], used = [], lastKind = null } = {}
 
 // Текст поста: собственные формулировки, факты каталога и ссылка на
 // канонический bukleb.ru. Заголовок внешнего материала в текст не попадает.
+// Счётчик mentions — число карточек обсуждений, в которых есть ссылка на книгу.
+// В тексте не называем их отдельными обсуждениями: говорим об упоминаниях.
+export function formatMentions(count) {
+  if (!Number.isInteger(count) || count < 1) return null
+  if (count === 1) return 'однажды'
+  if (count === 2) return 'дважды'
+  if (count === 3) return 'трижды'
+  const lastTwo = count % 100
+  const last = count % 10
+  const word = last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14) ? 'раза' : 'раз'
+  return `${count} ${word}`
+}
+
 export function composePost(topic, { canonical = SITE_BASE, lastQuestionIndex = null } = {}) {
   const { index: questionIndex, text: question } = pickQuestion(topic.key, lastQuestionIndex)
 
@@ -123,9 +136,10 @@ export function composePost(topic, { canonical = SITE_BASE, lastQuestionIndex = 
       '',
       `«${book.title}»${author}${year} — в каталоге «Хлеба и букв».`,
     ]
-    // Только измеряемый факт: число обсуждений, в которых книга упомянута.
-    if (topic.mentions >= 2) lines.push('', `Книга упоминается в ${topic.mentions} обсуждениях каталога.`)
-    else if (topic.mentions === 1) lines.push('', 'В каталоге есть обсуждение этой книги.')
+    // Только измеряемый факт: упоминания в обсуждениях, без приравнивания
+    // их к числу отдельных обсуждений книги.
+    const mentions = formatMentions(topic.mentions)
+    if (mentions) lines.push('', `Книгу упоминали в обсуждениях ${mentions}.`)
     lines.push('', `Каталог: ${topic.source}`, '', question)
     return { text: lines.join('\n'), link: topic.source, question, questionIndex, claims: { mentions: topic.mentions } }
   }

@@ -338,11 +338,62 @@ describe('18. Надёжность и разнообразие тем (Phase 2B)
     const one = composePost({ ...base, mentions: 1 }).text
     const many = composePost({ ...base, mentions: 3 }).text
     const none = composePost({ ...base, mentions: 0 }).text
-    assert.ok(one.includes('В каталоге есть обсуждение этой книги.'))
-    assert.ok(many.includes('упоминается в 3 обсуждениях'))
-    assert.ok(!none.includes('обсуждени'))
+    assert.ok(one.includes('Книгу упоминали в обсуждениях однажды.'))
+    assert.ok(many.includes('Книгу упоминали в обсуждениях трижды.'))
+    assert.ok(!many.includes('обсуждениях каталога'))
+    assert.ok(!/3\s+обсужден/i.test(many))
+    assert.ok(!none.includes('упоминали'))
     for (const text of [one, many, none]) assert.ok(!/самая обсуждаемая|активно обсужда/i.test(text))
   })
+
+describe('27. Библиографические факты и mentions (Phase 4F)', () => {
+  const jsonLdBook = (book) => `<html><head><script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'Book', ...book })}</script></head><body><h1>${book.name}</h1></body></html>`
+
+  it('автор берётся из структурированных данных Book', () => {
+    const facts = parseBookFacts(jsonLdBook({ name: 'Игра престолов', author: { '@type': 'Person', name: 'Джордж Мартин' }, datePublished: '1996' }))
+    assert.equal(facts.title, 'Игра престолов')
+    assert.equal(facts.author, 'Джордж Мартин')
+    assert.equal(facts.year, 1996)
+  })
+
+  it('автор берётся из явного поля страницы, если JSON-LD нет', () => {
+    const facts = parseBookFacts(bookPage('Зимний роман', 'Иван Тестов', 1977))
+    assert.equal(facts.author, 'Иван Тестов')
+    assert.equal(facts.year, 1977)
+  })
+
+  it('автор отсутствует — возвращается null, год не подставляется как автор', () => {
+    const facts = parseBookFacts('<html><body><h1>Тихая книга</h1><p class="text-cream/80 text-lg mb-2"></p><p class="text-cream/60 text-sm mb-2">📅 <!-- -->1994</p></body></html>')
+    assert.equal(facts.author, null)
+    assert.equal(facts.year, 1994)
+  })
+
+  it('некорректные данные автора не превращаются в автора', () => {
+    assert.equal(parseBookFacts(jsonLdBook({ name: 'Книга', author: 42, datePublished: '2000' })).author, null)
+    assert.equal(parseBookFacts(jsonLdBook({ name: 'Книга', author: { '@type': 'Person', name: '' }, datePublished: '2000' })).author, null)
+    assert.equal(parseBookFacts('<html><body><h1>Книга</h1><p>неизвестен</p><p>📅 2000</p></body></html>').author, null)
+    assert.equal(parseBookFacts('<html><body><h1>Книга</h1><p>Автор 123</p><p>📅 2000</p></body></html>').author, null)
+    assert.equal(parseBookFacts('<html><body><h1>Книга</h1><p>📅 2000</p></body></html>').author, null)
+    assert.equal(parseBookFacts('<html><body><p>нет заголовка</p></body></html>'), null)
+  })
+
+  it('mentions не превращаются в число отдельных обсуждений', () => {
+    const base = {
+      kind: 'book',
+      key: 'b'.repeat(64),
+      source: `https://bukleb.ru/book/${BOOK_A}`,
+      book: { id: BOOK_A, title: 'Тихая книга', author: null, year: 1994 },
+    }
+    const three = composePost({ ...base, mentions: 3 }).text
+    assert.ok(three.includes('Книгу упоминали в обсуждениях трижды.'))
+    assert.ok(!/3\s+обсужден/i.test(three))
+    assert.ok(!three.includes('в 3 обсуждениях'))
+    assert.ok(composePost({ ...base, mentions: 2 }).text.includes('дважды'))
+    assert.ok(composePost({ ...base, mentions: 4 }).text.includes('4 раза'))
+    assert.ok(!composePost({ ...base, mentions: 0 }).text.includes('упоминали'))
+    assert.ok(!composePost({ ...base, mentions: null }).text.includes('упоминали'))
+  })
+})
 
   it('некорректные URL игнорируются и не роняют парсеры', async () => {
     const broken = '<article><a href="javascript:void(0)">x</a><a href="/book/not-a-uuid">y</a>'

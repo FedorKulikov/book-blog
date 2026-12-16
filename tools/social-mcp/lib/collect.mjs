@@ -121,18 +121,81 @@ export function parseBooks(html, { base = SITE_BASE } = {}) {
   return books
 }
 
+const normalizeAuthor = (value) => {
+  if (Array.isArray(value)) {
+    const names = value.map((item) => normalizeAuthor(item)).filter(Boolean)
+    return names.length ? [...new Set(names)].join(', ') : null
+  }
+  const raw = typeof value === 'string'
+    ? value
+    : (value && typeof value === 'object' && typeof value.name === 'string' ? value.name : null)
+  if (!raw) return null
+  const text = decodeEntities(stripTags(raw)).replace(/\s+/g, ' ').trim()
+  if (!text || text.length > 80) return null
+  if (/\d/.test(text) || /📅/.test(text)) return null
+  if (/^(неизвестен|неизвестно|unknown|n\/a|—|-)$/i.test(text)) return null
+  // Только похожий на имя текст: буквы, пробелы, инициалы, дефисы и запятые.
+  if (!/^[\p{L}][\p{L}\s.'’,&()-]*$/u.test(text)) return null
+  return text
+}
+
+const parseYear = (value) => {
+  const match = /(?:^|\D)(1[0-9]{3}|20[0-9]{2})(?=\D|$)/.exec(String(value ?? ''))
+  return match ? Number(match[1]) : null
+}
+
+// Структурированные данные страницы книги (schema.org/Book). Это проверяемый
+// источник библиографических фактов; при его отсутствии используется явная
+// разметка h1 + следующий элемент (автор) + год. Ничего не угадываем: если
+// автор не подтверждён, возвращается null.
+function findBookJsonLd(html) {
+  const source = String(html ?? '')
+  const re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  let match
+  while ((match = re.exec(source))) {
+    let parsed
+    try { parsed = JSON.parse(match[1]) } catch { continue }
+    const items = Array.isArray(parsed) ? parsed : [parsed]
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue
+      const type = Array.isArray(item['@type']) ? item['@type'] : [item['@type']]
+      if (type.includes('Book')) return item
+    }
+  }
+  return null
+}
+
 // Библиографические факты со страницы книги: заголовок, автор, год.
 // Аннотации, отзывы и любые пользовательские тексты не читаются.
 export function parseBookFacts(html) {
-  const title = stripTags((/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(String(html ?? '')) ?? [])[1] ?? '')
+  const source = String(html ?? '')
+  const h1 = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(source)
+  const h1Title = h1 ? stripTags(h1[1]) : ''
+  const ld = findBookJsonLd(source)
+  const ldTitle = ld && typeof ld.name === 'string' ? stripTags(ld.name) : ''
+  const title = ldTitle || h1Title
   if (!title) return null
-  const text = stripTags(html)
-  const at = text.indexOf(title)
-  const tail = at === -1 ? '' : text.slice(at + title.length)
-  const year = (/(?:^|\s)(1[0-9]{3}|20[0-9]{2})(?=\s|$)/.exec(tail) ?? [])[1] ?? null
-  const beforeYear = year ? tail.slice(0, tail.indexOf(year)) : tail.slice(0, 80)
-  const author = beforeYear.replace(/[^\p{L}\s.-]/gu, ' ').replace(/\s+/g, ' ').trim()
-  return { title, author: author && author.length <= 60 ? author : null, year: year ? Number(year) : null }
+
+  let author = normalizeAuthor(ld?.author)
+  if (!author && h1) {
+    const afterH1 = source.slice(h1.index + h1[0].length)
+    const candidate = /^(?:\s|<!--[\s\S]*?-->)*<(p|div)\b[^>]*>([\s\S]*?)<\/\1>/i.exec(afterH1)
+    if (candidate) {
+      const text = stripTags(candidate[2])
+      // Год (📅 1996) — не автор; пустой/служебный элемент тоже.
+      if (!/📅/.test(candidate[2]) && !/^\d{4}$/.test(text)) author = normalizeAuthor(text)
+    }
+  }
+
+  let year = parseYear(ld?.datePublished)
+  if (!year) {
+    const text = stripTags(source)
+    const at = text.indexOf(title)
+    const tail = at === -1 ? text : text.slice(at + title.length)
+    year = parseYear(tail)
+  }
+
+  return { title, author: author || null, year }
 }
 
 // Обсуждения: агрегаты по карточкам. Из каждой карточки читаются только
