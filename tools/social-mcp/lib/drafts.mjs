@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { approvalsDir, append, draftsDir, stateDir } from './journal.mjs'
 import { assertDraftId } from './ids.mjs'
 import { evaluate, readJournal } from './gate.mjs'
+import { readLockInfo, withLock, withLockSync } from './lock.mjs'
 import { copyImageIntoDraftStorage, readVerifiedDraftImage } from './media.mjs'
 import {
   SocialError, assertTelegramCanPost, assertTelegramTarget, assertVkTarget, config,
@@ -21,6 +22,21 @@ import {
 
 const FORBIDDEN_TO_REPEAT = new Set(['sending', 'unknown', 'published'])
 const API_ERROR_CODES = new Set(['telegram_api_error', 'vk_api_error', 'telegram_post_right_missing'])
+const draftLockDir = () => join(stateDir(), 'locks', 'draft-state')
+const lockOptions = { code: 'draft_lock_busy', lockName: 'draft' }
+
+export function readDraftLockInfo() {
+  return readLockInfo(draftLockDir())
+}
+
+// Любая операция с существующими черновиками требует целого журнала:
+// отсутствие журнала при наличии черновиков или повреждённая строка — отказ.
+function assertJournalUsable() {
+  const journal = readJournal()
+  if (journal.present && !journal.complete) throw new SocialError('journal_incomplete')
+  if (!journal.present && listDrafts().length > 0) throw new SocialError('journal_incomplete')
+  return journal
+}
 
 export function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -51,7 +67,9 @@ const writeDraft = (draft) => {
 }
 
 export function createDraft(input = {}) {
-  const platform = String(input.platform || '')
+  return withLockSync(draftLockDir(), () => {
+    assertJournalUsable()
+    const platform = String(input.platform || '')
   if (platform !== 'telegram' && platform !== 'vk') throw new SocialError('platform_not_allowed')
   const text = String(input.text || '').trim()
   if (!text) throw new SocialError('text_required')
@@ -89,6 +107,7 @@ export function createDraft(input = {}) {
   writeDraft(draft)
   append({ op: 'draft_create', draftId: id, platform, textLength: text.length, imageSha256: image?.sha256 ?? null })
   return draft
+  }, lockOptions)
 }
 
 export function listDrafts() {
@@ -104,8 +123,10 @@ export const readDraft = (id) => readJson(draftPath(id), 'draft_not_found')
 export const EDITABLE_STATUSES = new Set(['draft'])
 
 export async function updateDraft(id, text, options = {}) {
-  const draftId = assertDraftId(id)
-  const draft = readDraft(draftId)
+  return withLock(draftLockDir(), async () => {
+    assertJournalUsable()
+    const draftId = assertDraftId(id)
+    const draft = readDraft(draftId)
   if (draft.platform !== 'telegram') throw new SocialError('platform_not_allowed')
   if (!EDITABLE_STATUSES.has(draft.status)) throw new SocialError('draft_update_status_forbidden', draft.status)
 
@@ -153,8 +174,9 @@ export async function updateDraft(id, text, options = {}) {
     updatedAt: new Date().toISOString(),
   })
   // Текст в журнал не пишется — только идентификатор, длина и факт снятия одобрения.
-  append({ op: 'draft_update', draftId, textLength: next.length, approvalCleared: approvalExisted })
-  return updated
+    append({ op: 'draft_update', draftId, textLength: next.length, approvalCleared: approvalExisted })
+    return updated
+  }, { ...lockOptions, timeoutMs: options.lockTimeoutMs ?? 60000 })
 }
 
 function normalizeMessageId(value) {
@@ -178,19 +200,11 @@ function normalizePublishedAt(value) {
 // Регистрация публикации, выполненной вручную в Telegram. Сетевых вызовов нет:
 // инструмент только фиксирует подтверждённый факт. Черновик переводится в
 // published атомарно под общей блокировкой; messageId уникален между черновиками.
-export function markDraftPublished(input = {}) {
-  const id = assertDraftId(input.draftId)
-  const locksRoot = join(stateDir(), 'locks')
-  const lockDir = join(locksRoot, 'manual-publish')
-  mkdirSync(locksRoot, { recursive: true })
-  try {
-    mkdirSync(lockDir)
-  } catch (error) {
-    if (error?.code === 'EEXIST') throw new SocialError('manual_publish_busy')
-    throw error
-  }
-  try {
+export async function markDraftPublished(input = {}) {
+  return withLock(draftLockDir(), async () => {
+    const id = assertDraftId(input.draftId)
     const draft = readDraft(id)
+    if (draft.platform !== 'telegram') throw new SocialError('draft_platform_mismatch')
     if (draft.target !== '@bukleb') throw new SocialError('draft_target_mismatch')
     if (typeof input.expectedPayloadHash !== 'string' || !input.expectedPayloadHash
       || draft.payloadHash !== input.expectedPayloadHash) {
@@ -199,8 +213,7 @@ export function markDraftPublished(input = {}) {
     const messageId = normalizeMessageId(input.messageId)
     const publishedAt = normalizePublishedAt(input.publishedAt)
 
-    const journal = readJournal()
-    if (journal.present && !journal.complete) throw new SocialError('journal_incomplete')
+    const journal = assertJournalUsable()
     for (const other of listDrafts()) {
       if (other.id !== id && other.externalId != null && String(other.externalId) === String(messageId)) {
         throw new SocialError('message_id_already_used')
@@ -213,13 +226,35 @@ export function markDraftPublished(input = {}) {
       }
     }
 
+    const existing = journal.records.find((record) => record.op === 'publish_result'
+      && record.draftId === id && record.outcome === 'published')
+
     if (draft.status === 'published') {
-      if (draft.manual === true && draft.externalId != null && String(draft.externalId) === String(messageId)) {
+      if (draft.manual !== true || draft.externalId == null || String(draft.externalId) !== String(messageId)) {
+        throw new SocialError('draft_already_published')
+      }
+      if (existing) {
+        if (existing.manual !== true || String(existing.externalId) !== String(messageId)) {
+          throw new SocialError('draft_state_inconsistent')
+        }
         return draft
       }
-      throw new SocialError('draft_already_published')
+      // Черновик уже published, но событие в журнале отсутствует: безопасно
+      // восстанавливаем его ровно один раз (повторный вызов увидит запись).
+      append({
+        op: 'publish_result',
+        draftId: id,
+        platform: 'telegram',
+        outcome: 'published',
+        manual: true,
+        externalId: messageId,
+        postUrl: draft.postUrl ?? telegramLink(messageId),
+        publishedAt: draft.publishedAt ?? publishedAt,
+      })
+      return draft
     }
     if (draft.status !== 'draft') throw new SocialError('draft_mark_status_forbidden', draft.status)
+    if (existing) throw new SocialError('draft_state_inconsistent')
 
     const updated = writeDraft({
       ...draft,
@@ -242,9 +277,7 @@ export function markDraftPublished(input = {}) {
       publishedAt,
     })
     return updated
-  } finally {
-    try { rmSync(lockDir, { recursive: true, force: true }) } catch { /* блокировка уже снята */ }
-  }
+  }, { ...lockOptions, timeoutMs: input.lockTimeoutMs ?? 60000 })
 }
 
 export function approvalState(id) {
@@ -253,53 +286,47 @@ export function approvalState(id) {
 }
 
 export function approveDraft(id, owner) {
-  const draft = readDraft(id)
-  const approval = { draftId: draft.id, payloadHash: draft.payloadHash, approvedBy: String(owner || 'owner'), approvedAt: new Date().toISOString() }
-  mkdirSync(approvalsDir(), { recursive: true })
-  writeFileSync(approvalPath(draft.id), JSON.stringify(approval, null, 2), 'utf8')
-  append({ op: 'draft_approve', draftId: draft.id, approvedBy: approval.approvedBy })
-  return approval
+  return withLockSync(draftLockDir(), () => {
+    assertJournalUsable()
+    const draft = readDraft(id)
+    const approval = { draftId: draft.id, payloadHash: draft.payloadHash, approvedBy: String(owner || 'owner'), approvedAt: new Date().toISOString() }
+    mkdirSync(approvalsDir(), { recursive: true })
+    writeFileSync(approvalPath(draft.id), JSON.stringify(approval, null, 2), 'utf8')
+    append({ op: 'draft_approve', draftId: draft.id, approvedBy: approval.approvedBy })
+    return approval
+  }, lockOptions)
 }
 
 export function revokeDraft(id) {
-  const draftId = assertDraftId(id)
-  const path = approvalPath(draftId)
-  if (existsSync(path)) rmSync(path)
-  append({ op: 'draft_revoke', draftId })
-  return { draftId, approved: false }
+  return withLockSync(draftLockDir(), () => {
+    assertJournalUsable()
+    const draftId = assertDraftId(id)
+    const path = approvalPath(draftId)
+    if (existsSync(path)) rmSync(path)
+    append({ op: 'draft_revoke', draftId })
+    return { draftId, approved: false }
+  }, lockOptions)
 }
 
 export function resolveUnknown(id, resolution, data = {}) {
-  const draftId = assertDraftId(id)
-  const draft = readDraft(draftId)
-  if (draft.status !== 'unknown') throw new SocialError('draft_not_unknown', draft.status)
-  if (resolution === 'published') {
-    const updated = writeDraft({ ...draft, status: 'published', externalId: data.externalId ?? null, postUrl: data.postUrl ?? null, resolvedAt: new Date().toISOString(), resolvedBy: data.owner || 'owner' })
-    append({ op: 'resolve_unknown', draftId, result: 'published' })
-    return updated
-  }
-  if (resolution === 'absent') {
-    const updated = writeDraft({ ...draft, status: 'failed', failedAt: new Date().toISOString(), lastError: 'unknown_confirmed_absent', resolvedBy: data.owner || 'owner' })
-    append({ op: 'resolve_unknown', draftId, result: 'absent' })
-    return updated
-  }
-  throw new SocialError('resolve_mode_invalid', String(resolution))
+  return withLockSync(draftLockDir(), () => {
+    assertJournalUsable()
+    const draftId = assertDraftId(id)
+    const draft = readDraft(draftId)
+    if (draft.status !== 'unknown') throw new SocialError('draft_not_unknown', draft.status)
+    if (resolution === 'published') {
+      const updated = writeDraft({ ...draft, status: 'published', externalId: data.externalId ?? null, postUrl: data.postUrl ?? null, resolvedAt: new Date().toISOString(), resolvedBy: data.owner || 'owner' })
+      append({ op: 'resolve_unknown', draftId, result: 'published' })
+      return updated
+    }
+    if (resolution === 'absent') {
+      const updated = writeDraft({ ...draft, status: 'failed', failedAt: new Date().toISOString(), lastError: 'unknown_confirmed_absent', resolvedBy: data.owner || 'owner' })
+      append({ op: 'resolve_unknown', draftId, result: 'absent' })
+      return updated
+    }
+    throw new SocialError('resolve_mode_invalid', String(resolution))
+  }, lockOptions)
 }
-
-function acquireLock(id) {
-  const root = join(stateDir(), 'locks')
-  mkdirSync(root, { recursive: true })
-  const dir = join(root, assertDraftId(id))
-  try {
-    mkdirSync(dir)
-    return dir
-  } catch (error) {
-    if (error?.code === 'EEXIST') throw new SocialError('draft_busy')
-    throw error
-  }
-}
-
-const releaseLock = (dir) => rmSync(dir, { recursive: true, force: true })
 
 function telegramLink(messageId) {
   const username = process.env.TELEGRAM_CHANNEL_USERNAME || ''
@@ -308,8 +335,10 @@ function telegramLink(messageId) {
 }
 
 export async function publishDraft(id, fetchImpl) {
-  const draft = readDraft(id)
-  if (FORBIDDEN_TO_REPEAT.has(draft.status)) throw new SocialError('publish_state_forbidden', draft.status)
+  return withLock(draftLockDir(), async () => {
+    assertJournalUsable()
+    const draft = readDraft(id)
+    if (FORBIDDEN_TO_REPEAT.has(draft.status)) throw new SocialError('publish_state_forbidden', draft.status)
 
   // Автопубликация включается владельцем отдельным флагом и действует только
   // для Telegram. VK и ручной режим по-прежнему требуют отметку владельца.
@@ -326,7 +355,6 @@ export async function publishDraft(id, fetchImpl) {
   // Это общий сетевой выключатель: автопубликация невозможна без него.
   if (process.env.SOCIAL_PUBLISH_ENABLED !== 'true') throw new SocialError('publish_disabled')
 
-  const lock = acquireLock(draft.id)
   let sending = null
   let phase = 'preflight'
   try {
@@ -366,7 +394,6 @@ export async function publishDraft(id, fetchImpl) {
     writeDraft({ ...sending, status, ...(status === 'failed' ? { failedAt: new Date().toISOString() } : {}), lastError: error?.code ?? 'error' })
     append({ op: 'publish_result', draftId: draft.id, platform: draft.platform, outcome: status, phase, code: error?.code ?? 'error' })
     throw error
-  } finally {
-    releaseLock(lock)
   }
+  }, lockOptions)
 }

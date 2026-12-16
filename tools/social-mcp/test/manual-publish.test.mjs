@@ -2,8 +2,8 @@
 // дубли messageId, неверный hash, чужой target, статусы и учёт в gate.
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const LINK = 'https://bukleb.ru/books'
@@ -198,5 +198,152 @@ describe('29. draft_mark_published: ручная регистрация публ
     assert.ok(names.includes('draft_mark_published'))
     assert.ok(!names.includes('publish_draft'))
     await assert.rejects(() => m.server.callTool('publish_draft', { draftId: 'x' }), /publish_tool_disabled/)
+  })
+})
+
+describe('30. Согласованность состояния публикаций (Phase 5B)', () => {
+  const draftLockDir = () => join(dir, 'locks', 'draft-state')
+  const writeLockOwner = (owner) => {
+    mkdirSync(draftLockDir(), { recursive: true })
+    writeFileSync(join(draftLockDir(), 'owner.json'), typeof owner === 'string' ? owner : JSON.stringify(owner, null, 2))
+  }
+  const lockOwner = (over = {}) => ({
+    pid: process.pid,
+    hostname: hostname(),
+    acquiredAt: new Date().toISOString(),
+    token: 'draft-lock-token',
+    ...over,
+  })
+  const setDraft = (draft, patch) => {
+    const file = join(dir, 'drafts', `${draft.id}.json`)
+    const current = JSON.parse(readFileSync(file, 'utf8'))
+    writeFileSync(file, JSON.stringify({ ...current, ...patch }, null, 2))
+    return { ...current, ...patch }
+  }
+
+  it('параллельные draft_update и draft_mark_published сериализуются без гонки', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Исходный') })
+    const newText = POST('Новый текст')
+    const [updateResult, markResult] = await Promise.allSettled([
+      m.drafts.updateDraft(draft.id, newText, { fetchImpl: async () => ({ ok: true, status: 200 }), checkLinks: false }),
+      mark(draft, { messageId: 11001 }),
+    ])
+    const fulfilled = [updateResult, markResult].filter((item) => item.status === 'fulfilled').length
+    assert.equal(fulfilled, 1, 'одновременно может завершиться только одна операция')
+    const stored = m.drafts.readDraft(draft.id)
+    if (stored.status === 'published') {
+      assert.equal(stored.text, POST('Исходный'))
+    } else {
+      assert.equal(stored.text, newText)
+    }
+    assert.equal(existsSync(draftLockDir()), false, 'блокировка снята после завершения')
+  })
+
+  it('аварийно оставшаяся блокировка обнаруживается и не снимается по TTL', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Блокировка') })
+    const owner = lockOwner({ pid: 999999, acquiredAt: '2020-01-01T00:00:00.000Z', token: 'stale' })
+    writeLockOwner(owner)
+
+    await assert.rejects(
+      () => m.drafts.updateDraft(draft.id, POST('Другой'), { lockTimeoutMs: 60, fetchImpl: async () => ({ ok: true, status: 200 }), checkLinks: false }),
+      (error) => {
+        assert.equal(error.code, 'draft_lock_busy')
+        assert.equal(error.detail.owner.pid, 999999)
+        assert.equal(error.detail.metadata, 'ok')
+        return true
+      },
+    )
+    assert.ok(existsSync(draftLockDir()))
+    assert.equal(JSON.parse(readFileSync(join(draftLockDir(), 'owner.json'), 'utf8')).token, 'stale')
+    assert.equal(m.drafts.readDraft(draft.id).status, 'draft')
+  })
+
+  it('повреждённые метаданные блокировки не позволяют снять её', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Метаданные') })
+    writeLockOwner('{broken json')
+
+    await assert.rejects(
+      () => mark(draft, { messageId: 12001, lockTimeoutMs: 60 }),
+      (error) => {
+        assert.equal(error.code, 'draft_lock_busy')
+        assert.equal(error.detail.owner, null)
+        assert.equal(error.detail.metadata, 'unreadable')
+        return true
+      },
+    )
+    assert.ok(existsSync(draftLockDir()))
+    assert.equal(readFileSync(join(draftLockDir(), 'owner.json'), 'utf8'), '{broken json')
+    assert.equal(m.drafts.readDraft(draft.id).status, 'draft')
+  })
+
+  it('отсутствующий журнал при существующих черновиках — fail-closed', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Без журнала') })
+    rmSync(join(dir, 'journal.jsonl'), { force: true })
+
+    await assert.rejects(() => mark(draft, { messageId: 13001 }), /journal_incomplete/)
+    await assert.rejects(
+      () => m.drafts.updateDraft(draft.id, POST('Новый'), { fetchImpl: async () => ({ ok: true, status: 200 }), checkLinks: false }),
+      /journal_incomplete/,
+    )
+    const decision = await m.gate.evaluate({ text: POST('Проверка'), source: 'https://example.org/x', dryRun: false, checkLinks: false })
+    assert.ok(decision.reasons.includes('journal_incomplete'), JSON.stringify(decision.reasons))
+    assert.equal(m.drafts.readDraft(draft.id).status, 'draft')
+  })
+
+  it('повреждённый журнал при существующих черновиках — fail-closed', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Повреждённый журнал') })
+    writeFileSync(join(dir, 'journal.jsonl'), '{broken json\n')
+
+    await assert.rejects(() => mark(draft, { messageId: 14001 }), /journal_incomplete/)
+    await assert.rejects(
+      () => m.drafts.updateDraft(draft.id, POST('Новый'), { fetchImpl: async () => ({ ok: true, status: 200 }), checkLinks: false }),
+      /journal_incomplete/,
+    )
+    assert.equal(m.drafts.readDraft(draft.id).status, 'draft')
+  })
+
+  it('черновик уже published без publish_result: событие восстанавливается ровно один раз', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Восстановление') })
+    setDraft(draft, {
+      status: 'published',
+      manual: true,
+      externalId: 15001,
+      postUrl: 'https://t.me/bukleb/15001',
+      publishedAt: '2026-12-16T10:00:00.000Z',
+    })
+    const before = journalRecords().filter((item) => item.op === 'publish_result' && item.draftId === draft.id)
+    assert.equal(before.length, 0)
+
+    const first = await mark(draft, { messageId: 15001, publishedAt: '2026-12-16T10:00:00.000Z' })
+    assert.equal(first.status, 'published')
+    const afterFirst = journalRecords().filter((item) => item.op === 'publish_result' && item.draftId === draft.id)
+    assert.equal(afterFirst.length, 1)
+    assert.equal(afterFirst[0].manual, true)
+
+    await mark(draft, { messageId: 15001, publishedAt: '2026-12-16T10:00:00.000Z' })
+    const afterSecond = journalRecords().filter((item) => item.op === 'publish_result' && item.draftId === draft.id)
+    assert.equal(afterSecond.length, 1, 'событие не дублируется при повторе')
+  })
+
+  it('уже published без журнала не восстанавливается, а возвращает ошибку', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Нет журнала') })
+    setDraft(draft, {
+      status: 'published',
+      manual: true,
+      externalId: 16001,
+      postUrl: 'https://t.me/bukleb/16001',
+      publishedAt: '2026-12-16T10:00:00.000Z',
+    })
+    rmSync(join(dir, 'journal.jsonl'), { force: true })
+
+    await assert.rejects(() => mark(draft, { messageId: 16001 }), /journal_incomplete/)
+    assert.equal(m.drafts.readDraft(draft.id).status, 'published')
+  })
+
+  it('platform=telegram проверяется отдельно', async () => {
+    const draft = m.drafts.createDraft({ platform: 'telegram', text: POST('Платформа') })
+    setDraft(draft, { platform: 'vk' })
+    await assert.rejects(() => mark(draft, { messageId: 17001 }), /draft_platform_mismatch/)
+    assert.equal(m.drafts.readDraft(draft.id).status, 'draft')
   })
 })

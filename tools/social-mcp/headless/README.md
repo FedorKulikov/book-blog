@@ -85,6 +85,12 @@ dsh --profile headless --patch tools\social-mcp\headless\smm-headless.patch.yml 
 `~/.dsh/social/editor/locks/editor`). Внутри лежит `owner.json` с полями
 `pid`, `hostname`, `acquiredAt`, `token`.
 
+Операции изменения статуса/текста черновиков (`draft_update`,
+`draft_mark_published`, `publish_draft`, `resolve_unknown` и создание
+черновика) используют единую блокировку
+`<SOCIAL_STATE_DIR>/locks/draft-state` с тем же форматом `owner.json` и тем же
+порядком ручного восстановления.
+
 Автоматического снятия блокировки по TTL нет: аварийно оставшуюся блокировку
 разбирает человек. При `editor_lock_busy` инструмент возвращает безопасные
 сведения о владельце (`owner` и `metadata`); если метаданные отсутствуют,

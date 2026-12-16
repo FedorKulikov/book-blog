@@ -296,11 +296,10 @@ export async function evaluate(options = {}) {
   // скрывать публикацию в состоянии sending/unknown/published, поэтому отказ.
   if (store.present && !store.complete) reasons.push('draft_store_incomplete')
 
-  // Целостность журнала: пустой журнал без черновиков — честно новый магазин,
-  // а вот нечитаемый или пропавший при наличии черновиков журнал — отказ.
-  const activeDrafts = drafts.filter((draft) => ACTIVE_STATUSES.has(draft.status))
+  // Целостность журнала: при любых существующих черновиках отсутствующий или
+  // повреждённый журнал — отказ (fail-closed), а не молчаливый сброс истории.
   if (journal.present && !journal.complete) reasons.push('journal_incomplete')
-  else if (!journal.present && activeDrafts.length > 0) reasons.push('journal_incomplete')
+  else if (!journal.present && drafts.length > 0) reasons.push('journal_incomplete')
 
   const history = buildHistory({ drafts, journal, excludeDraftId: draftId })
   details.historySize = history.length
