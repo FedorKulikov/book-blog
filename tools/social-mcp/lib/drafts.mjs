@@ -8,11 +8,11 @@
 //  - unknown остаётся только для сетевого сбоя непосредственно при отправке.
 // Идентификатор черновика проверяется как UUID до любой файловой операции.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { approvalsDir, append, draftsDir, stateDir } from './journal.mjs'
 import { assertDraftId } from './ids.mjs'
-import { evaluate } from './gate.mjs'
+import { evaluate, readJournal } from './gate.mjs'
 import { copyImageIntoDraftStorage, readVerifiedDraftImage } from './media.mjs'
 import {
   SocialError, assertTelegramCanPost, assertTelegramTarget, assertVkTarget, config,
@@ -43,7 +43,10 @@ function readJson(path, code) {
 
 const writeDraft = (draft) => {
   mkdirSync(draftsDir(), { recursive: true })
-  writeFileSync(draftPath(draft.id), JSON.stringify(draft, null, 2), 'utf8')
+  const path = draftPath(draft.id)
+  const tmp = `${path}.tmp-${randomUUID()}`
+  writeFileSync(tmp, JSON.stringify(draft, null, 2), 'utf8')
+  renameSync(tmp, path)
   return draft
 }
 
@@ -152,6 +155,96 @@ export async function updateDraft(id, text, options = {}) {
   // Текст в журнал не пишется — только идентификатор, длина и факт снятия одобрения.
   append({ op: 'draft_update', draftId, textLength: next.length, approvalCleared: approvalExisted })
   return updated
+}
+
+function normalizeMessageId(value) {
+  if (typeof value === 'number') {
+    if (Number.isSafeInteger(value) && value > 0) return value
+    throw new SocialError('message_id_invalid')
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  throw new SocialError('message_id_invalid')
+}
+
+function normalizePublishedAt(value) {
+  const time = typeof value === 'string' ? Date.parse(value) : NaN
+  if (!Number.isFinite(time)) throw new SocialError('published_at_invalid')
+  return new Date(time).toISOString()
+}
+
+// Регистрация публикации, выполненной вручную в Telegram. Сетевых вызовов нет:
+// инструмент только фиксирует подтверждённый факт. Черновик переводится в
+// published атомарно под общей блокировкой; messageId уникален между черновиками.
+export function markDraftPublished(input = {}) {
+  const id = assertDraftId(input.draftId)
+  const locksRoot = join(stateDir(), 'locks')
+  const lockDir = join(locksRoot, 'manual-publish')
+  mkdirSync(locksRoot, { recursive: true })
+  try {
+    mkdirSync(lockDir)
+  } catch (error) {
+    if (error?.code === 'EEXIST') throw new SocialError('manual_publish_busy')
+    throw error
+  }
+  try {
+    const draft = readDraft(id)
+    if (draft.target !== '@bukleb') throw new SocialError('draft_target_mismatch')
+    if (typeof input.expectedPayloadHash !== 'string' || !input.expectedPayloadHash
+      || draft.payloadHash !== input.expectedPayloadHash) {
+      throw new SocialError('draft_payload_hash_mismatch')
+    }
+    const messageId = normalizeMessageId(input.messageId)
+    const publishedAt = normalizePublishedAt(input.publishedAt)
+
+    const journal = readJournal()
+    if (journal.present && !journal.complete) throw new SocialError('journal_incomplete')
+    for (const other of listDrafts()) {
+      if (other.id !== id && other.externalId != null && String(other.externalId) === String(messageId)) {
+        throw new SocialError('message_id_already_used')
+      }
+    }
+    for (const record of journal.records) {
+      if (record.op === 'publish_result' && record.draftId !== id
+        && record.externalId != null && String(record.externalId) === String(messageId)) {
+        throw new SocialError('message_id_already_used')
+      }
+    }
+
+    if (draft.status === 'published') {
+      if (draft.manual === true && draft.externalId != null && String(draft.externalId) === String(messageId)) {
+        return draft
+      }
+      throw new SocialError('draft_already_published')
+    }
+    if (draft.status !== 'draft') throw new SocialError('draft_mark_status_forbidden', draft.status)
+
+    const updated = writeDraft({
+      ...draft,
+      status: 'published',
+      externalId: messageId,
+      postUrl: telegramLink(messageId),
+      publishedAt,
+      manual: true,
+      updatedAt: new Date().toISOString(),
+    })
+    // Текст поста в журнал не пишется — только идентификаторы и факт публикации.
+    append({
+      op: 'publish_result',
+      draftId: id,
+      platform: 'telegram',
+      outcome: 'published',
+      manual: true,
+      externalId: messageId,
+      postUrl: updated.postUrl,
+      publishedAt,
+    })
+    return updated
+  } finally {
+    try { rmSync(lockDir, { recursive: true, force: true }) } catch { /* блокировка уже снята */ }
+  }
 }
 
 export function approvalState(id) {

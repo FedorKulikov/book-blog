@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import {
   SocialError, config, telegram, telegramBotRights,
 } from './lib/api.mjs'
-import { listDrafts, publishDraft, readDraft, updateDraft } from './lib/drafts.mjs'
+import { listDrafts, markDraftPublished, publishDraft, readDraft, updateDraft } from './lib/drafts.mjs'
 import { draftCreateChecked, editorPlan } from './lib/editor.mjs'
 import { tail } from './lib/journal.mjs'
 
@@ -31,6 +31,7 @@ export const BASE_TOOLS = [
   { name: 'draft_update', description: 'Изменить текст существующего Telegram-черновика в статусе draft. Публикация не выполняется; одобрение владельца при изменении снимается.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика'), text: stringField('Новый текст публикации') }, ['draftId', 'text']) },
   { name: 'editor_plan', description: 'Собрать источники, выбрать одну тему и вернуть план: planId, topicKey, факты и URL первоисточника. Черновик не создаётся.', inputSchema: objectSchema({}) },
   { name: 'draft_create_checked', description: 'Создать Telegram-черновик по плану editor_plan только после повторной проверки плана, URL и gate. Повтор того же planId не создаёт дубль.', inputSchema: objectSchema({ planId: stringField('Идентификатор плана editor_plan'), text: stringField('Текст поста') }, ['planId', 'text']) },
+  { name: 'draft_mark_published', description: 'Зарегистрировать черновик как опубликованный вручную в Telegram @bukleb. Только после ручной публикации; сетевых вызовов не выполняет.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика'), expectedPayloadHash: stringField('Ожидаемый payloadHash черновика'), messageId: { type: 'integer', minimum: 1, description: 'ID сообщения в Telegram' }, publishedAt: stringField('ISO-дата ручной публикации') }, ['draftId', 'expectedPayloadHash', 'messageId', 'publishedAt']) },
 ]
 
 export const PUBLISH_TOOL = {
@@ -71,6 +72,8 @@ export async function callTool(name, args = {}, fetchImpl) {
       return editorPlan({ fetchImpl })
     case 'draft_create_checked':
       return draftCreateChecked(args.planId, args.text, { fetchImpl })
+    case 'draft_mark_published':
+      return markDraftPublished(args)
     case 'publish_draft': {
       const draft = readDraft(args.draftId)
       if (draft.platform !== 'telegram') throw new SocialError('platform_not_allowed')
