@@ -267,11 +267,14 @@ export async function evaluate(options = {}) {
   }
 
   // Черновик, уже получивший живой отказ гейта, повторно не публикуется.
+  // Записи preflight ручной публикации — не отказ публикации: они не должны
+  // навсегда блокировать черновик через draft_blocked_by_gate.
   if (draftId) {
     const blocked = journal.records.some((record) => record?.op === 'gate_decision'
       && record.draftId === draftId
       && record.decision === 'blocked'
-      && record.dryRun !== true)
+      && record.dryRun !== true
+      && record.preflight !== true)
     if (blocked) reasons.push('draft_blocked_by_gate')
   }
 
@@ -345,7 +348,7 @@ export async function evaluate(options = {}) {
 
 // Журналирование решения в существующий журнал MCP.
 // Имена полей без слова key: журнал редактирует всё, что похоже на секрет.
-export function recordDecision(decision, { source = '', draftId = null } = {}) {
+export function recordDecision(decision, { source = '', draftId = null, preflight = false } = {}) {
   return append({
     op: 'gate_decision',
     decision: decision.allowed ? 'allowed' : 'blocked',
@@ -358,5 +361,6 @@ export function recordDecision(decision, { source = '', draftId = null } = {}) {
     textLength: decision.details?.textLength ?? null,
     publishedInWindow: decision.details?.publishedInWindow ?? null,
     dryRun: Boolean(decision.dryRun),
+    ...(preflight ? { preflight: true, check: 'manual_publish_preflight' } : {}),
   })
 }

@@ -92,6 +92,8 @@ describe('31. draft_manual_publish_check: preflight ручной публика�
     assert.equal(decision.decision, 'allowed')
     assert.deepEqual(decision.reasons, [])
     assert.equal(decision.draftId, draft.id)
+    assert.equal(decision.preflight, true)
+    assert.equal(decision.check, 'manual_publish_preflight')
     assert.equal('text' in decision, false)
     assert.ok(!JSON.stringify(decision).includes(POST_TEXT))
   })
@@ -217,5 +219,96 @@ describe('31. draft_manual_publish_check: preflight ручной публика�
   it('инструмент зарегистрирован', () => {
     const names = m.server.listTools().map((tool) => tool.name)
     assert.ok(names.includes('draft_manual_publish_check'))
+    const tool = m.server.listTools().find((item) => item.name === 'draft_manual_publish_check')
+    assert.match(tool.description, /не резервирует слот/)
+    assert.match(tool.description, /только на момент проверки/)
+  })
+})
+
+describe('32. Повторный preflight и реальные блокировки (Phase 5D)', () => {
+  it('отказ по недельному лимиту не блокирует черновик навсегда: повтор после освобождения лимита', async () => {
+    const { draft } = await setupDraftWithPlan()
+    const now = new Date()
+    const daysAgo = (days) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString()
+    const others = []
+    for (const [index, day] of [1, 2, 3].entries()) {
+      const other = m.drafts.createDraft({ platform: 'telegram', text: OTHER_TEXT(`Лимит ${index}`) })
+      await markPublished(other, 30001 + index, daysAgo(day))
+      others.push(other)
+    }
+
+    const blocked = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, { fetchImpl: okFetch, now })
+    assert.equal(blocked.allowed, false)
+    assert.ok(blocked.reasons.includes('weekly_limit_reached'), JSON.stringify(blocked.reasons))
+    assert.ok(!blocked.reasons.includes('draft_blocked_by_gate'))
+
+    for (const other of others) editDraft(other.id, { publishedAt: daysAgo(10) })
+    const retried = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, { fetchImpl: okFetch, now })
+    assert.equal(retried.allowed, true, JSON.stringify(retried.reasons))
+    assert.deepEqual(retried.reasons, [])
+  })
+
+  it('отказ по интервалу снимается после 20 часов', async () => {
+    const { draft } = await setupDraftWithPlan()
+    const other = m.drafts.createDraft({ platform: 'telegram', text: OTHER_TEXT('Интервал') })
+    await markPublished(other, 31001, '2026-12-15T22:00:00.000Z')
+
+    const blocked = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, {
+      fetchImpl: okFetch,
+      now: new Date('2026-12-16T03:00:00.000Z'),
+    })
+    assert.equal(blocked.allowed, false)
+    assert.ok(blocked.reasons.includes('min_interval_not_reached'), JSON.stringify(blocked.reasons))
+
+    const retried = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, {
+      fetchImpl: okFetch,
+      now: new Date('2026-12-16T19:30:00.000Z'),
+    })
+    assert.equal(retried.allowed, true, JSON.stringify(retried.reasons))
+    assert.deepEqual(retried.reasons, [])
+  })
+
+  it('временная недоступность ссылки не блокирует навсегда: повтор после восстановления', async () => {
+    const { draft } = await setupDraftWithPlan()
+    const failingFetch = async (url) => {
+      if (String(url).includes('bukleb.ru/news')) return { ok: false, status: 500 }
+      return { ok: true, status: 200, text: async () => '<html></html>' }
+    }
+
+    const blocked = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, { fetchImpl: failingFetch })
+    assert.equal(blocked.allowed, false)
+    assert.ok(blocked.reasons.includes('link_unreachable'), JSON.stringify(blocked.reasons))
+    assert.ok(!blocked.reasons.includes('draft_blocked_by_gate'))
+
+    const retried = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, { fetchImpl: okFetch })
+    assert.equal(retried.allowed, true, JSON.stringify(retried.reasons))
+    assert.deepEqual(retried.reasons, [])
+  })
+
+  it('реальная блокировка публикации (не preflight) продолжает работать', async () => {
+    const { draft } = await setupDraftWithPlan()
+    m.journal.append({
+      op: 'gate_decision',
+      draftId: draft.id,
+      decision: 'blocked',
+      code: 'weekly_limit_reached',
+      reasons: ['weekly_limit_reached'],
+      dryRun: false,
+    })
+
+    const result = await m.editor.manualPublishCheck(draft.id, draft.payloadHash, { fetchImpl: okFetch })
+    assert.equal(result.allowed, false)
+    assert.ok(result.reasons.includes('draft_blocked_by_gate'), JSON.stringify(result.reasons))
+  })
+
+  it('preflight не ослабляет защиту от повторной отправки published/sending/unknown', async () => {
+    const { draft } = await setupDraftWithPlan()
+    for (const status of ['published', 'sending', 'unknown']) {
+      editDraft(draft.id, { status })
+      await assert.rejects(
+        () => m.editor.manualPublishCheck(draft.id, draft.payloadHash, { fetchImpl: okFetch }),
+        /draft_check_status_forbidden/,
+      )
+    }
   })
 })

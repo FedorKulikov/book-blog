@@ -307,7 +307,7 @@ export async function manualPublishCheck(draftId, expectedPayloadHash, options =
       fetchImpl,
       now,
     })
-    recordDecision(decision, { source: plan.source, draftId: draft.id })
+    recordDecision(decision, { source: plan.source, draftId: draft.id, preflight: true })
     return {
       allowed: decision.allowed,
       reasons: decision.reasons,
