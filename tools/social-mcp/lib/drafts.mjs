@@ -29,9 +29,13 @@ export function readDraftLockInfo() {
   return readLockInfo(draftLockDir())
 }
 
+export async function withDraftStateLock(fn, options = {}) {
+  return withLock(draftLockDir(), fn, { ...lockOptions, timeoutMs: options.lockTimeoutMs ?? 60000 })
+}
+
 // Любая операция с существующими черновиками требует целого журнала:
 // отсутствие журнала при наличии черновиков или повреждённая строка — отказ.
-function assertJournalUsable() {
+export function assertJournalUsable() {
   const journal = readJournal()
   if (journal.present && !journal.complete) throw new SocialError('journal_incomplete')
   if (!journal.present && listDrafts().length > 0) throw new SocialError('journal_incomplete')
@@ -66,10 +70,8 @@ const writeDraft = (draft) => {
   return draft
 }
 
-export function createDraft(input = {}) {
-  return withLockSync(draftLockDir(), () => {
-    assertJournalUsable()
-    const platform = String(input.platform || '')
+function createDraftBody(input = {}) {
+  const platform = String(input.platform || '')
   if (platform !== 'telegram' && platform !== 'vk') throw new SocialError('platform_not_allowed')
   const text = String(input.text || '').trim()
   if (!text) throw new SocialError('text_required')
@@ -107,7 +109,18 @@ export function createDraft(input = {}) {
   writeDraft(draft)
   append({ op: 'draft_create', draftId: id, platform, textLength: text.length, imageSha256: image?.sha256 ?? null })
   return draft
-  }, lockOptions)
+}
+
+// Создание без захвата блокировки: вызывается только тем, кто уже держит
+// draft-state lock (например, draftCreateChecked), чтобы избежать вложенного
+// захвата одной и той же блокировки.
+export function createDraftUnlocked(input = {}) {
+  assertJournalUsable()
+  return createDraftBody(input)
+}
+
+export function createDraft(input = {}) {
+  return withLockSync(draftLockDir(), () => createDraftUnlocked(input), lockOptions)
 }
 
 export function listDrafts() {

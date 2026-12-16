@@ -29,8 +29,10 @@ import { collectSite, collectSourceFacts } from './collect.mjs'
 import {
   FRESH_DAYS, QUESTIONS, SITE_BASE, buildCandidates, pickQuestion, selectTopic,
 } from './topics.mjs'
-import { checkLink, evaluate, sourceHash } from './gate.mjs'
-import { createDraft, readDraft } from './drafts.mjs'
+import { checkLink, evaluate, recordDecision, sourceHash } from './gate.mjs'
+import {
+  assertJournalUsable, createDraftUnlocked, readDraft, withDraftStateLock,
+} from './drafts.mjs'
 import { readLockInfo, withLock } from './lock.mjs'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -268,6 +270,55 @@ export async function editorPlan(options = {}) {
   }, { timeoutMs: lockTimeoutMs, code: 'editor_lock_busy', lockName: 'editor' })
 }
 
+// Preflight ручной публикации: свежий gate под общей draft-state блокировкой.
+// Первоисточник берётся из связанного created-плана; без плана или источника —
+// fail-closed. Решение gate_decision пишется в журнал без текста поста.
+export async function manualPublishCheck(draftId, expectedPayloadHash, options = {}) {
+  const {
+    fetchImpl = globalThis.fetch,
+    now = new Date(),
+    checkLinks = true,
+    lockTimeoutMs = 60000,
+  } = options
+
+  return withDraftStateLock(async () => {
+    assertJournalUsable()
+    const draft = readDraft(draftId)
+    if (draft.platform !== 'telegram') throw new SocialError('draft_platform_mismatch')
+    if (draft.target !== '@bukleb') throw new SocialError('draft_target_mismatch')
+    if (draft.status !== 'draft') throw new SocialError('draft_check_status_forbidden', draft.status)
+    if (typeof expectedPayloadHash !== 'string' || !expectedPayloadHash
+      || draft.payloadHash !== expectedPayloadHash) {
+      throw new SocialError('draft_payload_hash_mismatch')
+    }
+
+    const plan = listPlans().find((item) => item.status === 'created' && item.draftId === draft.id)
+    if (!plan) throw new SocialError('plan_not_found_for_draft')
+    if (typeof plan.source !== 'string' || !/^https:\/\//i.test(plan.source)) {
+      throw new SocialError('plan_source_invalid')
+    }
+
+    const decision = await evaluate({
+      text: draft.text,
+      source: plan.source,
+      draftId: draft.id,
+      dryRun: false,
+      checkLinks,
+      fetchImpl,
+      now,
+    })
+    recordDecision(decision, { source: plan.source, draftId: draft.id })
+    return {
+      allowed: decision.allowed,
+      reasons: decision.reasons,
+      checkedAt: now.toISOString(),
+      draftId: draft.id,
+      planId: plan.planId,
+      sourceUrl: plan.source,
+    }
+  }, { lockTimeoutMs })
+}
+
 // Повторная проверка плана и создание черновика. Единственный путь создания
 // черновика для агента: draft_create из MCP удалён.
 export async function draftCreateChecked(planId, text, options = {}) {
@@ -275,7 +326,7 @@ export async function draftCreateChecked(planId, text, options = {}) {
     fetchImpl = globalThis.fetch,
     checkLinks = true,
     now = new Date(),
-    createDraftImpl = createDraft,
+    createDraftImpl = createDraftUnlocked,
     planTtlMs = PLAN_TTL_MS,
     lockTimeoutMs = 60000,
   } = options
@@ -353,9 +404,27 @@ export async function draftCreateChecked(planId, text, options = {}) {
       textLength: trimmed.length,
       startedAt: now.toISOString(),
     }
-    writePlan(creatingPlan)
 
-    const draft = await createDraftImpl({ platform: 'telegram', text: trimmed })
+    // Непосредственно перед созданием черновика повторяем gate под общей
+    // draft-state блокировкой и читаем свежую историю. createDraftUnlocked не
+    // захватывает ту же блокировку повторно.
+    const draft = await withDraftStateLock(async () => {
+      assertJournalUsable()
+      const fresh = await evaluate({
+        text: trimmed,
+        source: plan.source,
+        draftId: null,
+        dryRun: false,
+        checkLinks,
+        fetchImpl,
+        now,
+      })
+      if (fresh.reasons.length > 0) {
+        throw new SocialError('draft_create_checked_blocked', fresh.reasons.join(','))
+      }
+      writePlan(creatingPlan)
+      return createDraftImpl({ platform: 'telegram', text: trimmed })
+    }, { lockTimeoutMs })
 
     const createdPlan = {
       ...creatingPlan,

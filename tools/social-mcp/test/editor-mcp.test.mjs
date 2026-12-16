@@ -148,7 +148,7 @@ describe('24. MCP-конвейер editor_plan / draft_create_checked', () => {
   it('сбой между созданием черновика и фиксацией результата — fail-closed без дубля', async () => {
     const plan = await m.server.callTool('editor_plan', {}, okFetch)
     const createDraftImpl = (input) => {
-      m.drafts.createDraft(input)
+      m.drafts.createDraftUnlocked(input)
       throw new Error('simulated crash after draft creation')
     }
 
@@ -271,7 +271,7 @@ describe('25. Надёжность MCP-конвейера (Phase 4C)', () => {
   it('creating после неопределённого результата не истекает и не разблокируется', async () => {
     const plan = await m.server.callTool('editor_plan', {}, okFetch)
     const createDraftImpl = (input) => {
-      m.drafts.createDraft(input)
+      m.drafts.createDraftUnlocked(input)
       throw new Error('simulated crash after draft creation')
     }
     await assert.rejects(
