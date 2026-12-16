@@ -22,6 +22,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { SocialError } from './errors.mjs'
 import { append, stateDir } from './journal.mjs'
@@ -54,11 +55,75 @@ function writeAtomic(path, value) {
   renameSync(tmp, path)
 }
 
+const lockDirPath = () => join(locksDir(), 'editor')
+
+const validOwner = (owner) => owner
+  && typeof owner === 'object'
+  && Number.isInteger(owner.pid) && owner.pid > 0
+  && typeof owner.hostname === 'string' && owner.hostname.length > 0
+  && typeof owner.acquiredAt === 'string' && Number.isFinite(Date.parse(owner.acquiredAt))
+  && typeof owner.token === 'string' && owner.token.length > 0
+
+// Чтение метаданных владельца без попыток снятия блокировки. Повреждённые
+// метаданные означают неопределённость: блокировка остаётся, наружу отдаётся
+// только безопасная информация (без путей и секретов).
+export function readEditorLockInfo() {
+  const lockDir = lockDirPath()
+  if (!existsSync(lockDir)) return { locked: false, owner: null, metadata: 'none' }
+  const ownerPath = join(lockDir, 'owner.json')
+  if (!existsSync(ownerPath)) return { locked: true, owner: null, metadata: 'missing' }
+  try {
+    const owner = JSON.parse(readFileSync(ownerPath, 'utf8'))
+    if (!validOwner(owner)) return { locked: true, owner: null, metadata: 'invalid' }
+    return {
+      locked: true,
+      owner: {
+        pid: owner.pid,
+        hostname: owner.hostname,
+        acquiredAt: owner.acquiredAt,
+        token: owner.token,
+      },
+      metadata: 'ok',
+    }
+  } catch {
+    return { locked: true, owner: null, metadata: 'unreadable' }
+  }
+}
+
+const busyError = () => {
+  const info = readEditorLockInfo()
+  return new SocialError('editor_lock_busy', {
+    lock: 'editor',
+    owner: info.owner,
+    metadata: info.metadata,
+  })
+}
+
+// Блокировка снимается только владельцем по совпадению token. Автоматического
+// снятия по TTL нет: аварийно оставшуюся блокировку разбирает человек по
+// инструкции в README (с проверкой PID/hostname/acquiredAt/token).
+function releaseOwnLock(lockDir, token) {
+  const ownerPath = join(lockDir, 'owner.json')
+  if (!existsSync(ownerPath)) return false
+  try {
+    const owner = JSON.parse(readFileSync(ownerPath, 'utf8'))
+    if (!validOwner(owner) || owner.token !== token) return false
+  } catch {
+    return false
+  }
+  try {
+    rmSync(lockDir, { recursive: true, force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Атомарная блокировка через mkdir: один владелец на редакционные операции.
 // Параллельные вызовы ждут, затем перечитывают состояние под блокировкой.
 async function withEditorLock(fn, { timeoutMs = 60000, retryMs = 20 } = {}) {
   mkdirSync(locksDir(), { recursive: true })
-  const lockDir = join(locksDir(), 'editor')
+  const lockDir = lockDirPath()
   const deadline = Date.now() + timeoutMs
   for (;;) {
     try {
@@ -66,14 +131,33 @@ async function withEditorLock(fn, { timeoutMs = 60000, retryMs = 20 } = {}) {
       break
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
-      if (Date.now() >= deadline) throw new SocialError('editor_lock_busy')
+      if (Date.now() >= deadline) throw busyError()
       await sleep(retryMs)
     }
   }
+
+  const token = randomUUID()
+  const owner = {
+    pid: process.pid,
+    hostname: hostname(),
+    acquiredAt: new Date().toISOString(),
+    token,
+  }
   try {
-    return await fn()
-  } finally {
-    try { rmSync(lockDir, { recursive: true, force: true }) } catch { /* блокировка уже снята */ }
+    writeFileSync(join(lockDir, 'owner.json'), JSON.stringify(owner, null, 2), 'utf8')
+  } catch {
+    // Свою только что созданную блокировку без метаданных не оставляем.
+    try { rmSync(lockDir, { recursive: true, force: true }) } catch { /* fail-closed */ }
+    throw new SocialError('editor_lock_metadata_failed')
+  }
+
+  try {
+    const result = await fn()
+    if (!releaseOwnLock(lockDir, token)) throw busyError()
+    return result
+  } catch (error) {
+    releaseOwnLock(lockDir, token)
+    throw error
   }
 }
 
@@ -194,6 +278,7 @@ export async function editorPlan(options = {}) {
     newsFactLimit = 2,
     bookFactLimit = 10,
     planTtlMs = PLAN_TTL_MS,
+    lockTimeoutMs = 60000,
   } = options
 
   return withEditorLock(async () => {
@@ -282,7 +367,7 @@ export async function editorPlan(options = {}) {
     append({ op: 'editor_plan_created', planId, topicKey: topic.key, sourceHash: topic.key, kind, source: topic.source })
 
     return planResponse(plan, false)
-  })
+  }, { timeoutMs: lockTimeoutMs })
 }
 
 // Повторная проверка плана и создание черновика. Единственный путь создания
@@ -294,6 +379,7 @@ export async function draftCreateChecked(planId, text, options = {}) {
     now = new Date(),
     createDraftImpl = createDraft,
     planTtlMs = PLAN_TTL_MS,
+    lockTimeoutMs = 60000,
   } = options
 
   return withEditorLock(async () => {
@@ -396,5 +482,5 @@ export async function draftCreateChecked(planId, text, options = {}) {
     })
 
     return { ...draft, planId: plan.planId, idempotent: false }
-  })
+  }, { timeoutMs: lockTimeoutMs })
 }

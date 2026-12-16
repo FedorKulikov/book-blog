@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const BOOK = '11111111-1111-4111-8111-111111111111'
@@ -39,6 +39,11 @@ let m = {}
 
 const editorStateFile = () => join(dir, 'editor', 'state.json')
 const plansDir = () => join(dir, 'editor', 'plans')
+const lockDir = () => join(dir, 'editor', 'locks', 'editor')
+const writeLockOwner = (owner) => {
+  mkdirSync(lockDir(), { recursive: true })
+  writeFileSync(join(lockDir(), 'owner.json'), typeof owner === 'string' ? owner : JSON.stringify(owner, null, 2))
+}
 const draftFiles = () => {
   const d = join(dir, 'drafts')
   return existsSync(d) ? readdirSync(d).filter((name) => name.endsWith('.json')) : []
@@ -332,3 +337,83 @@ describe('25. Надёжность MCP-конвейера (Phase 4C)', () => {
     assert.equal(decision.reasons.length, 0, JSON.stringify(decision.reasons))
   })
 })
+
+describe('26. Метаданные и восстановление блокировки (Phase 4D)', () => {
+  const owner = (over = {}) => ({
+    pid: process.pid,
+    hostname: hostname(),
+    acquiredAt: new Date().toISOString(),
+    token: 'lock-token-1',
+    ...over,
+  })
+
+  it('активная блокировка не снимается и возвращает безопасные метаданные владельца', async () => {
+    const active = owner()
+    writeLockOwner(active)
+    const before = readFileSync(join(lockDir(), 'owner.json'), 'utf8')
+
+    await assert.rejects(
+      () => m.editor.editorPlan({ fetchImpl: okFetch, lockTimeoutMs: 60 }),
+      (error) => {
+        assert.equal(error.code, 'editor_lock_busy')
+        assert.equal(error.detail.metadata, 'ok')
+        assert.deepEqual(error.detail.owner, active)
+        return true
+      },
+    )
+    assert.ok(existsSync(lockDir()), 'активная блокировка не должна сниматься')
+    assert.equal(readFileSync(join(lockDir(), 'owner.json'), 'utf8'), before)
+  })
+
+  it('аварийно оставшаяся блокировка обнаруживается, но автоматически не снимается', async () => {
+    const stale = owner({ pid: 999999, acquiredAt: '2020-01-01T00:00:00.000Z', token: 'stale-token' })
+    writeLockOwner(stale)
+
+    await assert.rejects(
+      () => m.editor.editorPlan({ fetchImpl: okFetch, lockTimeoutMs: 60 }),
+      (error) => {
+        assert.equal(error.code, 'editor_lock_busy')
+        assert.equal(error.detail.owner.pid, 999999)
+        assert.equal(error.detail.owner.acquiredAt, '2020-01-01T00:00:00.000Z')
+        assert.equal(error.detail.owner.token, 'stale-token')
+        return true
+      },
+    )
+    assert.ok(existsSync(lockDir()), 'оставшаяся блокировка не снимается по TTL')
+    assert.equal(readJSONSafe(join(lockDir(), 'owner.json')).token, 'stale-token')
+  })
+
+  it('повреждённые метаданные не позволяют снять блокировку', async () => {
+    for (const broken of ['{broken json', JSON.stringify({ pid: 'x', token: '' }), JSON.stringify({ pid: 1 })]) {
+      rmSync(lockDir(), { recursive: true, force: true })
+      writeLockOwner(broken)
+
+      await assert.rejects(
+        () => m.editor.editorPlan({ fetchImpl: okFetch, lockTimeoutMs: 60 }),
+        (error) => {
+          assert.equal(error.code, 'editor_lock_busy')
+          assert.equal(error.detail.owner, null)
+          assert.ok(['unreadable', 'invalid'].includes(error.detail.metadata))
+          return true
+        },
+      )
+      assert.ok(existsSync(lockDir()), 'повреждённую блокировку нельзя снимать автоматически')
+      assert.equal(readFileSync(join(lockDir(), 'owner.json'), 'utf8'), broken)
+    }
+  })
+
+  it('параллельные вызовы не обходят блокировку и оставляют её снятой после завершения', async () => {
+    const results = await Promise.all([
+      m.editor.editorPlan({ fetchImpl: okFetch }),
+      m.editor.editorPlan({ fetchImpl: okFetch }),
+    ])
+    assert.equal(results[0].planId, results[1].planId)
+    assert.equal(readdirSync(plansDir()).filter((name) => name.endsWith('.json')).length, 1)
+    assert.ok(!existsSync(lockDir()), 'после завершения блокировка снимается владельцем')
+    assert.equal(m.editor.readEditorLockInfo().locked, false)
+  })
+})
+
+function readJSONSafe(path) {
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
