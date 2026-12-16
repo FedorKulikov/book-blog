@@ -389,7 +389,6 @@ nextjs-portal {
   width: 100%;
   height: 200%;
   background-repeat: repeat;
-  will-change: transform;
   animation-name: snow-fall;
   animation-timing-function: linear;
   animation-iteration-count: infinite;
@@ -400,17 +399,11 @@ nextjs-portal {
   to   { transform: translate3d(0, 0, 0); }
 }
 
-/* Системная настройка «меньше движения» */
+/* Системная настройка «меньше движения»: снег остаётся, но не анимируется */
 @media (prefers-reduced-motion: reduce) {
   .snow__layer {
     animation: none;
-  }
-}
-
-/* На узких экранах третий слой даёт пару точек и только грузит отрисовку */
-@media (max-width: 640px) {
-  .snow__layer--third {
-    display: none;
+    will-change: auto;
   }
 }
 
