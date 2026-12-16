@@ -48,9 +48,40 @@ dsh --profile headless --patch tools\social-mcp\headless\smm-headless.patch.yml 
 ни в overlay, ни в Git.
 
 Проверено: `dsh --profile headless --patch … "<задача>"` завершается с кодом 0
-без интерактивного диалога; Social MCP подключён (`social_status`,
-`journal_tail`, `telegram_bot_rights`, `telegram_channel_info`, `draft_create`,
-`draft_list`, `draft_show`), `publish_draft` отсутствует.
+без интерактивного диалога. Актуальные MCP-инструменты: `social_status`,
+`journal_tail`, `telegram_bot_rights`, `telegram_channel_info`, `draft_list`,
+`draft_show`, `draft_update`, `editor_plan`, `draft_create_checked`,
+`draft_mark_published`, `draft_manual_publish_check`. Инструмента `draft_create`
+нет; при выключенных publish-флагах `publish_draft` не регистрируется.
+
+## Реальный порядок работы
+
+1. `editor_plan` собирает источники, выбирает одну тему и возвращает `planId`,
+   `topicKey`, факты и `sourceUrl`.
+2. DSH проверяет первоисточник и библиографические факты, затем готовит
+   оригинальный текст поста без копирования чужих формулировок.
+3. `draft_create_checked(planId, text)` повторно проверяет план, источник и
+   gate и создаёт черновик только при `reasons=['dry_run']`.
+4. `draft_show(draftId)` показывает сохранённый черновик.
+5. Для ручной публикации: `draft_manual_publish_check` → публикация в Telegram
+   вручную → `draft_mark_published`. Автоматической отправки нет.
+
+## Автоматический запуск
+
+`run-editor.ps1` — обёртка для DSH headless: один запуск
+`editor_plan → проверка источника → оригинальный текст → draft_create_checked →
+draft_show`, без повторов при ошибке. Она проверяет Node, `dsh`, SOCKS
+`127.0.0.1:10808`, чистоту рабочей ветки, три publish-флага `false` и
+отсутствие активных блокировок. Логи пишутся в
+`%LOCALAPPDATA%\book-blog\smm-logs`, секреты и значения credentials
+редактируются.
+
+`register-task.ps1` проверяет часовой пояс (MSK, UTC+3 без сезонного сдвига),
+выполняет self-test обёртки и `dsh --dump-config`, затем регистрирует задачу
+`BookBlog-SMM-Editor`: Пн/Ср/Сб 08:00, текущий пользователь, только при активном
+входе в систему, `MultipleInstances=IgnoreNew`, без запуска пропущенных заданий,
+без повышенных прав. Задача после регистрации не запускается вручную; первый
+запуск — по расписанию.
 
 ## Права и автономность
 
@@ -71,12 +102,12 @@ dsh --profile headless --patch tools\social-mcp\headless\smm-headless.patch.yml 
 ## Ограничения
 
 - `node` должен быть в `PATH` процесса, который запускает `dsh` (MCP-сервер
-  стартует как `node .../server.mjs`); при запуске из Task Scheduler это надо
-  обеспечить обёрткой.
-- Прокси `127.0.0.1:10808` живёт в сессии пользователя, поэтому автозапуск
-  имеет смысл только при входе пользователя в систему.
-- Задача не создаёт и не публикует посты: перед публикацией обязателен
-  программный гейт (`gate-cli.mjs`).
+  стартует как `node .../server.mjs`); обёртка проверяет это перед запуском.
+- Прокси `127.0.0.1:10808` живёт в сессии пользователя, поэтому задача
+  зарегистрирована с запуском только при активном входе пользователя в систему.
+- Задача готовит только черновики: публикация технически отключена
+  (`publish_draft` отсутствует, все publish-флаги `false`). Ручная публикация и
+  её регистрация выполняются отдельно.
 
 ## Ручное восстановление редакционной блокировки
 
