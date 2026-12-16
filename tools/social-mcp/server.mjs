@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline'
 import {
   SocialError, config, telegram, telegramBotRights,
 } from './lib/api.mjs'
-import { createDraft, listDrafts, publishDraft, readDraft, updateDraft } from './lib/drafts.mjs'
+import { listDrafts, publishDraft, readDraft, updateDraft } from './lib/drafts.mjs'
+import { draftCreateChecked, editorPlan } from './lib/editor.mjs'
 import { tail } from './lib/journal.mjs'
 
 const PROTOCOL_VERSION = '2024-11-05'
@@ -25,10 +26,11 @@ export const BASE_TOOLS = [
   { name: 'journal_tail', description: 'Последние записи журнала операций.', inputSchema: objectSchema({ limit: { type: 'integer', minimum: 1, maximum: 200 } }) },
   { name: 'telegram_bot_rights', description: 'Права собственного бота в целевом канале: getMe и getChatMember.', inputSchema: objectSchema({}) },
   { name: 'telegram_channel_info', description: 'Данные подключённого канала и число подписчиков.', inputSchema: objectSchema({}) },
-  { name: 'draft_create', description: 'Создать Telegram-черновик для канала @bukleb. Публикация не выполняется.', inputSchema: objectSchema({ platform: { type: 'string', enum: ['telegram'] }, text: stringField('Текст публикации'), imagePath: stringField('Локальный файл внутри SOCIAL_MEDIA_INBOX; URL и Telegram file_id не поддерживаются. С изображением текст не длиннее 1024 символов'), scheduledAt: stringField('ISO-дата отложенной публикации') }, ['platform', 'text']) },
   { name: 'draft_list', description: 'Список черновиков и их статусов.', inputSchema: objectSchema({}) },
   { name: 'draft_show', description: 'Показать черновик полностью.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']) },
   { name: 'draft_update', description: 'Изменить текст существующего Telegram-черновика в статусе draft. Публикация не выполняется; одобрение владельца при изменении снимается.', inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика'), text: stringField('Новый текст публикации') }, ['draftId', 'text']) },
+  { name: 'editor_plan', description: 'Собрать источники, выбрать одну тему и вернуть план: planId, topicKey, факты и URL первоисточника. Черновик не создаётся.', inputSchema: objectSchema({}) },
+  { name: 'draft_create_checked', description: 'Создать Telegram-черновик по плану editor_plan только после повторной проверки плана, URL и gate. Повтор того же planId не создаёт дубль.', inputSchema: objectSchema({ planId: stringField('Идентификатор плана editor_plan'), text: stringField('Текст поста') }, ['planId', 'text']) },
 ]
 
 export const PUBLISH_TOOL = {
@@ -59,15 +61,16 @@ export async function callTool(name, args = {}, fetchImpl) {
       const count = await telegram('getChatMemberCount', { chat_id: config().telegramChatId }, fetchImpl)
       return { title: chat?.title ?? null, type: chat?.type ?? null, subscribers: count ?? null, bot: rights.botUsername, canPostMessages: rights.canPostMessages }
     }
-    case 'draft_create':
-      if (args.platform !== 'telegram') throw new SocialError('platform_not_allowed')
-      return createDraft(args)
     case 'draft_list':
       return listDrafts().filter(({ platform }) => platform === 'telegram').map(({ id, platform, status, target, createdAt, imageStoredPath, text }) => ({ id, platform, status, target, createdAt, hasImage: Boolean(imageStoredPath), preview: text.slice(0, 80) }))
     case 'draft_show':
       return readDraft(args.draftId)
     case 'draft_update':
       return updateDraft(args.draftId, args.text)
+    case 'editor_plan':
+      return editorPlan({ fetchImpl })
+    case 'draft_create_checked':
+      return draftCreateChecked(args.planId, args.text, { fetchImpl })
     case 'publish_draft': {
       const draft = readDraft(args.draftId)
       if (draft.platform !== 'telegram') throw new SocialError('platform_not_allowed')

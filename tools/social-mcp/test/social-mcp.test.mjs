@@ -231,17 +231,18 @@ describe('5. Бандл DSH: переменные окружения', () => {
 })
 
 describe('6. MCP ограничен Telegram @bukleb', () => {
-  it('не показывает VK-инструменты и чтение входящих обновлений', () => {
+  it('не показывает VK-инструменты, чтение входящих обновлений и обходной draft_create', () => {
     const names = m.server.listTools().map(tool => tool.name)
     assert.ok(!names.some(name => name.startsWith('vk_')))
     assert.ok(!names.includes('telegram_updates'))
-    const draftTool = m.server.listTools().find(tool => tool.name === 'draft_create')
-    assert.deepEqual(draftTool.inputSchema.properties.platform.enum, ['telegram'])
+    assert.ok(!names.includes('draft_create'), 'прямой draft_create без gate не должен быть доступен агенту')
+    assert.ok(names.includes('editor_plan'))
+    assert.ok(names.includes('draft_create_checked'))
   })
 
-  it('отклоняет вызов VK и создание VK-черновика даже при прямом вызове', async () => {
+  it('отклоняет вызов VK и прямой draft_create через MCP', async () => {
     await assert.rejects(() => m.server.callTool('vk_stats', {}, makeRouter()), /tool_not_found/)
-    await assert.rejects(() => m.server.callTool('draft_create', { platform: 'vk', text: 'Не отправлять' }), /platform_not_allowed/)
+    await assert.rejects(() => m.server.callTool('draft_create', { platform: 'vk', text: 'Не отправлять' }), /tool_not_found/)
   })
 
   it('не позволяет опубликовать ранее сохранённый VK-черновик через MCP', async () => {
