@@ -96,6 +96,10 @@ foreach ($flag in @('SOCIAL_ENABLE_PUBLISH_TOOL', 'SOCIAL_PUBLISH_ENABLED', 'SOC
 }
 Write-Log 'check publish_flags=false ok'
 
+$modePattern = '(?m)^\s*SOCIAL_EDITOR_MODE:\s*[''"]?scheduled[''"]?\s*$'
+if (-not [regex]::IsMatch($overlayText, $modePattern)) { Fail 'scheduled editor mode is not enabled in overlay' }
+Write-Log 'check editor_mode=scheduled ok'
+
 if (-not $SkipGitCheck) {
     $gitCommand = Get-Command git -ErrorAction SilentlyContinue
     if (-not $gitCommand) { Fail 'git not found in PATH' }
@@ -145,13 +149,39 @@ Write-Log 'dsh_run=start'
 $output = & $dshPath --profile headless --patch $OverlayPath $Prompt 2>&1 | Out-String
 $exitCode = $LASTEXITCODE
 Write-Log ('dsh_exit=' + $exitCode)
-Write-Log 'dsh_output_begin'
-Write-Log $output
-Write-Log 'dsh_output_end'
 
-if ($exitCode -ne 0) { Fail ('dsh exited with code ' + $exitCode) }
-if (-not [regex]::IsMatch($output, 'EDITOR_RESULT[\s\S]{0,4000}"draftId"\s*:\s*"[0-9a-fA-F-]{36}"')) {
-    Fail 'dsh did not return EDITOR_RESULT with draftId; no retry'
+$resultMatch = [regex]::Match($output, '(?m)^\s*EDITOR_RESULT\s+(\{.*\})\s*$')
+$stoppedMatch = [regex]::Match($output, '(?m)^\s*EDITOR_STOPPED:\s*(.+?)\s*$')
+
+if ($exitCode -ne 0) {
+    $reason = 'dsh_exit_' + $exitCode
+    if ($stoppedMatch.Success) { $reason = $stoppedMatch.Groups[1].Value }
+    $reason = Protect-LogText $reason
+    if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) }
+    $reason = $reason -replace '[\r\n]+', ' '
+    Write-Log ('result=error reason=' + $reason)
+    exit 1
 }
-Write-Log 'run=success'
-exit 0
+
+if ($resultMatch.Success) {
+    $result = $null
+    try { $result = $resultMatch.Groups[1].Value | ConvertFrom-Json } catch { $result = $null }
+    $planId = ''
+    $draftId = ''
+    if ($result) {
+        if ($result.PSObject.Properties.Name -contains 'planId') { $planId = [string]$result.planId }
+        if ($result.PSObject.Properties.Name -contains 'draftId') { $draftId = [string]$result.draftId }
+    }
+    if ($planId -match '^[0-9a-fA-F-]{36}$' -and $draftId -match '^[0-9a-fA-F-]{36}$') {
+        Write-Log ('result=success planId=' + $planId + ' draftId=' + $draftId)
+        exit 0
+    }
+}
+
+$reason = 'missing_editor_result'
+if ($stoppedMatch.Success) { $reason = $stoppedMatch.Groups[1].Value }
+$reason = Protect-LogText $reason
+if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) }
+$reason = $reason -replace '[\r\n]+', ' '
+Write-Log ('result=error reason=' + $reason)
+exit 1

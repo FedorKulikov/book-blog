@@ -74,19 +74,20 @@ describe('33. PowerShell-обёртка headless-редактора', () => {
     assert.match(result.stdout, /publish flag is not false/)
   })
 
-  it('успешный фиктивный запуск редактирует секреты в логе', { skip: !WINDOWS }, () => {
+  it('успешный фиктивный запуск редактирует секреты и не пишет полный вывод draft_show', { skip: !WINDOWS }, () => {
     const fake = join(dir, 'fake-ok.cmd')
     writeFileSync(fake, '@echo off\r\n'
       + 'echo TELEGRAM_BOT_TOKEN=123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk\r\n'
+      + 'echo FULL_DRAFT_OUTPUT_SHOULD_NOT_BE_LOGGED\r\n'
       + 'echo EDITOR_RESULT {"planId":"11111111-1111-4111-8111-111111111111","draftId":"22222222-2222-4222-8222-222222222222","status":"draft"}\r\n'
       + 'exit /b 0\r\n')
     const result = runWrapper(['-DshCommand', fake])
     assert.equal(result.status, 0, result.stdout + result.stderr)
-    assert.match(result.stdout, /run=success/)
+    assert.match(result.stdout, /result=success planId=11111111-1111-4111-8111-111111111111 draftId=22222222-2222-4222-8222-222222222222/)
     const log = latestLog()
     assert.ok(!log.includes('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk'), 'токен не должен попадать в лог')
-    assert.match(log, /\[redacted\]/)
-    assert.match(log, /EDITOR_RESULT/)
+    assert.ok(!log.includes('FULL_DRAFT_OUTPUT_SHOULD_NOT_BE_LOGGED'), 'полный вывод draft_show не должен попадать в лог')
+    assert.match(log, /result=success planId=11111111-1111-4111-8111-111111111111 draftId=22222222-2222-4222-8222-222222222222/)
   })
 
   it('ошибка без EDITOR_RESULT завершает запуск и не повторяет dsh', { skip: !WINDOWS }, () => {
@@ -94,11 +95,12 @@ describe('33. PowerShell-обёртка headless-редактора', () => {
     const fake = join(dir, 'fake-fail.cmd')
     writeFileSync(fake, '@echo off\r\n'
       + `echo run>>"${counter}"\r\n`
-      + 'echo EDITOR_STOPPED: source unavailable\r\n'
+      + 'echo EDITOR_STOPPED: source unavailable TELEGRAM_BOT_TOKEN=123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk\r\n'
       + 'exit /b 0\r\n')
     const result = runWrapper(['-DshCommand', fake])
     assert.equal(result.status, 1, result.stdout + result.stderr)
-    assert.match(result.stdout, /did not return EDITOR_RESULT/)
+    assert.match(result.stdout, /result=error reason=source unavailable TELEGRAM_BOT_TOKEN=\[redacted\]/)
+    assert.ok(!result.stdout.includes('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk'))
     assert.equal(readFileSync(counter, 'utf8').trim().split(/\r?\n/).length, 1, 'dsh должен быть вызван ровно один раз')
   })
 })

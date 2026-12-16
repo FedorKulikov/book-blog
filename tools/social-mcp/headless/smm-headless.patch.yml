@@ -58,5 +58,8 @@
           SOCIAL_ENABLE_PUBLISH_TOOL: "false"
           SOCIAL_PUBLISH_ENABLED: "false"
           SOCIAL_AUTOPUBLISH_TELEGRAM: "false"
+          # Автоматический редактор: MCP отдаёт только editor_plan,
+          # draft_create_checked и draft_show. Остальные инструменты запрещены.
+          SOCIAL_EDITOR_MODE: "scheduled"
         cwd: C:\Users\Fedor\projects\book-blog
         failOnStartupError: true

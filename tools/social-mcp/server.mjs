@@ -17,6 +17,11 @@ import { tail } from './lib/journal.mjs'
 const PROTOCOL_VERSION = '2024-11-05'
 const SERVER_INFO = { name: 'book-blog-social', version: '0.2.0' }
 const publishToolEnabled = () => process.env.SOCIAL_ENABLE_PUBLISH_TOOL === 'true'
+// Режим автоматического редактора включается только headless-overlay.
+// В нём доступны ровно три инструмента; всё остальное запрещено и в
+// tools/list, и при прямом вызове callTool.
+export const SCHEDULED_EDITOR_TOOLS = new Set(['editor_plan', 'draft_create_checked', 'draft_show'])
+const scheduledEditorMode = () => process.env.SOCIAL_EDITOR_MODE === 'scheduled'
 
 const stringField = (description) => ({ type: 'string', description })
 const objectSchema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
@@ -41,9 +46,15 @@ export const PUBLISH_TOOL = {
   inputSchema: objectSchema({ draftId: stringField('Идентификатор черновика') }, ['draftId']),
 }
 
-export const listTools = () => (publishToolEnabled() ? [...BASE_TOOLS, PUBLISH_TOOL] : BASE_TOOLS)
+export const listTools = () => {
+  const tools = publishToolEnabled() ? [...BASE_TOOLS, PUBLISH_TOOL] : BASE_TOOLS
+  return scheduledEditorMode() ? tools.filter((tool) => SCHEDULED_EDITOR_TOOLS.has(tool.name)) : tools
+}
 
 export async function callTool(name, args = {}, fetchImpl) {
+  if (scheduledEditorMode() && !SCHEDULED_EDITOR_TOOLS.has(name)) {
+    throw new SocialError('tool_not_allowed', String(name))
+  }
   if (name === 'publish_draft' && !publishToolEnabled()) throw new SocialError('publish_tool_disabled')
   switch (name) {
     case 'social_status': {

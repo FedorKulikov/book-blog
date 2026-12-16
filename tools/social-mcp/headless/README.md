@@ -66,6 +66,15 @@ dsh --profile headless --patch tools\social-mcp\headless\smm-headless.patch.yml 
 5. Для ручной публикации: `draft_manual_publish_check` → публикация в Telegram
    вручную → `draft_mark_published`. Автоматической отправки нет.
 
+## Режим scheduled editor
+
+Headless-overlay включает `SOCIAL_EDITOR_MODE: "scheduled"`. В этом режиме MCP
+отдаёт только `editor_plan`, `draft_create_checked` и `draft_show`; остальные
+инструменты (`draft_update`, `draft_mark_published`,
+`draft_manual_publish_check`, `draft_list`, `journal_tail`, `social_status`,
+`telegram_*`, `publish_draft`) отсутствуют в `tools/list` и отклоняются при
+прямом вызове `callTool`. Обычный MCP и `desktop` этот режим не включают.
+
 ## Автоматический запуск
 
 `run-editor.ps1` — обёртка для DSH headless: один запуск
